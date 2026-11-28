@@ -1,7 +1,29 @@
 # 在 Kindle 上起 VibePaper
 
-现在的做法不写 eMMC：从出厂系统里用 kexec 跳进主线内核，根文件系统整个在内存里。重启就回到出厂系统。
-内核、设备树、kexec 模块由另一个会话在做，放在 `~/kindle-pw1/work/board/`，还没收进仓库。这一页只写 QingOS 这头。
+2026-11-28 在真机上验过。不写出厂的分区：从出厂系统里用 kexec 跳进主线内核，QingOS 在内存里跑。重启 Kindle 就回到出厂系统。
+板子的内核、设备树、引导在 qingos 的 `image/board/kindlepw1/`，那里的 README 写了怎么起、怎么看日志和踩过的坑。
+
+## 一条命令
+
+Kindle 在出厂系统里，USBNetwork 开着（docs/jailbreak.md），插着 USB 线：
+
+```sh
+product/kindle-boot.sh           # 起
+product/kindle-boot.sh --files   # 先重传 out/kindlepw1 里的内核和根文件系统，再起
+```
+
+二十多秒后屏上是 VibePaper 的家。电脑上 `http://192.168.7.1/` 是控制台。
+
+## 文件
+
+都在 Kindle 用户盘的 `vp/` 目录（出厂系统里是 `/mnt/us/vp/`）：
+
+| 文件 | 是什么 | 从哪来 |
+|---|---|---|
+| `kexec-mod.ko`、`kload` | 出厂内核用的 kexec 模块和装载程序 | qingos 的 `image/board/kindlepw1/README.md` |
+| `boot.img` | 主线内核、第一段引导、设备树，8 MB | qingos 的 `image/board/kindlepw1/build.sh` |
+| `rootfs.cpio.gz` | QingOS 的根文件系统，24 MB | `product/pack-kindle.sh` |
+| `state.img` | 状态盘，ext4，64 MB。登录、设置、账本 | 第一次放一份空的 |
 
 ## 根文件系统
 
@@ -12,16 +34,18 @@ QINGOS=<qingos 的目录> product/pack-kindle.sh
 - 产物：`out/kindlepw1/rootfs.cpio.gz`，23 MB。当 initramfs 接在内核后面。
 - 里面有 qinit、qing、微信读书、机型 `machine/kindlepw1` 的配置、字体。没有 shell。
 - 字体在根文件系统的 `/usr/share/qing/fonts`。设备上还没有给数据盘的分区。
-- 状态盘没有：账本、设置、登录的 cookie 都在内存里，重启就没。
+- 状态盘是用户盘上的 `vp/state.img`。没有这个文件时，账本、设置、登录都在内存里，重启就没。
 - 调试用的那份：`VP_BUSYBOX=<静态的 armhf busybox> product/pack-kindle.sh` 再出 `rootfs-debug.cpio.gz`。
   内核命令行加 `qing.exec=/debug/busybox,telnetd,-l,/debug/sh` 就有 telnet。
 
 ## 内核命令行
 
-`init=/init qing.dev=1`
+`rdinit=/init qing.dev=1 qing.rotate=270`（写在板子的设备树里）
 
 - `qing.dev=1`：开发者模式。控制台才给看屏（`GET /api/screen`）和点屏（`POST /api/touch`）。
-- 屏的方向反了：加 `qing.rotate=270`，或者改机型配置的 `rotate`。
+- `qing.rotate=270`：面板竖着用要转 270 度。转 90 度是倒的（dragon 在真机上看到的）。
+- `qing.usbhost=<地址>`：把调试线上电脑那头的网卡地址固定下来。macOS 锁屏时不给没见过的网卡起名字。
+- `qing.proxy=http://192.168.7.100:8888`：经 USB 线借电脑的网（`product/tether.py`）。有了 Wi‑Fi 就去掉。
 
 ## 连上它
 
@@ -47,12 +71,12 @@ QINGOS=<qingos 的目录> product/pack-kindle.sh
 
 ## 验过的
 
-- 这份根文件系统接在 QEMU virt 的 armv7 内核后面开机：屏 1024×758 转 90° 成 758×1024，家上有钟和「微信读书」按钮。
-- 调试用的那份在 QEMU 里 telnet 进得去。
-- 真机上还没验。
+- 真机（2026-11-28）：开机 20 秒亮屏；家上有钟和「微信读书」；从控制台点进 app、点登录，屏上出了微信读书的二维码；电子纸每次更新都完成；状态盘挂上；时间从电脑拿到。
+- dragon 在真机上看到过画面（转 90 度时是倒的，后来改成 270 度）。改完以后的方向、清晰度、手指点屏，还等他看。
+- QEMU 的 armv7 里：同一份根文件系统开机、对着假的服务端登录、读书、翻页都通。
 
 ## 以后要做
 
-- 状态盘：可以借出厂系统的第三分区（卷标 `LocalVars`，ext3，空 33 MB）下的一个目录，内核命令行 `qing.state=LocalVars:qing-state`。
-  qinit 已经会这个。数据盘（16 MB）也能放在那里。这要写 eMMC，先和 dragon 说。
-- 开机自己进 VibePaper：现在每次要从出厂系统里手动 kexec。
+- 开机自己进 VibePaper：现在每次从出厂系统里手动起。
+- Wi‑Fi 连上以后去掉 `qing.proxy`。
+- 交给人用以前：去掉 telnet（`qing.exec`），控制台的口令改回随机。
