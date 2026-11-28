@@ -53,6 +53,11 @@ fn act(key: &str) {
 
 fn tap_item(k: &str) {
     on_event(&json!({ "kind": "action", "key": "item", "item": k, "card": PAGE }));
+    // 开书先换成「稍等」的页，真去取放在定时器里：测试里让它马上到点。
+    if k.starts_with("book:") {
+        assert!(page_text().contains("稍等"));
+        on_event(&json!({ "kind": "timer", "tag": "open" }));
+    }
 }
 
 fn last_page() -> Page {

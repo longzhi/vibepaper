@@ -119,6 +119,8 @@ enum View {
     Toc { page: usize },
     Format,
     Error { text: String },
+    /// 在联网取东西，要等几秒：先让人看到点中了。
+    Wait { text: String },
 }
 
 #[derive(Clone)]
@@ -141,6 +143,8 @@ struct State {
     psvts: String,
     token: String,
     last_report: i64,
+    /// 人点了哪本书，还没去取。
+    opening: Option<Book>,
 }
 
 static STATE: Mutex<Option<State>> = Mutex::new(None);
@@ -159,6 +163,7 @@ fn with<R>(f: impl FnOnce(&mut State) -> R) -> R {
             psvts: String::new(),
             token: String::new(),
             last_report: 0,
+            opening: None,
         }
     });
     f(st)
@@ -1138,7 +1143,9 @@ fn render(st: &State) -> Page {
                 .map(|b| {
                     let mut n = Node::item(b.title.clone()).key(format!("book:{}", b.id));
                     if !b.author.is_empty() {
-                        n = n.secondary(b.author.clone());
+                        // 作者名字长了会把书名挤出这一行：只留前八个字。
+                        let a: String = b.author.chars().take(8).collect();
+                        n = n.secondary(if a.len() < b.author.len() { format!("{a}…") } else { a });
                     }
                     if st.saved.reading.as_ref().is_some_and(|r| r.book.id == b.id) {
                         n = n.badge("在读");
@@ -1292,6 +1299,15 @@ fn render(st: &State) -> Page {
                 Node::fill(),
             ]),
             format!("一行 {} 个字，一页 {} 行。", st.saved.cols, st.saved.rows),
+        ),
+        View::Wait { text } => (
+            "稍等",
+            Node::col(vec![
+                Node::text("稍等").size(Size::Title).bold(),
+                Node::text(text.clone()).tone(Tone::Soft),
+                Node::fill(),
+            ]),
+            text.clone(),
         ),
         View::Error { text } => (
             "出错了",
@@ -1498,8 +1514,16 @@ fn on_action(st: &mut State, key: &str, item: Option<&str>) {
                         .find(|b| b.id == id)
                         .cloned()
                         .ok_or_else(|| anyhow!("书架上没有这本书"))?;
-                    open_book(st, book)?;
-                    st.view = View::Reader;
+                    // 取目录、进度、正文要联网，书是几秒，公众号的文章要二十秒。先换页，真去取放在定时器里。
+                    st.view = View::Wait {
+                        text: if is_mp(&book.id) {
+                            format!("在取「{}」最新的一篇，要等二十秒左右…", book.title)
+                        } else {
+                            format!("在打开《{}》…", book.title)
+                        },
+                    };
+                    st.opening = Some(book);
+                    host::after(0, "open");
                 } else if let Some(i) = k.strip_prefix("ch:").and_then(|i| i.parse::<usize>().ok())
                 {
                     if let Some(rd) = st.saved.reading.as_mut() {
@@ -1532,6 +1556,15 @@ fn on_event(v: &Value) {
             with(|st| on_action(st, &key, item.as_deref()));
         }
         Some("timer") if v["tag"].as_str() == Some("login") => with(login_poll),
+        Some("timer") if v["tag"].as_str() == Some("open") => with(|st| {
+            if let Some(book) = st.opening.take() {
+                match open_book(st, book) {
+                    Ok(()) => st.view = View::Reader,
+                    Err(e) => fail(st, e),
+                }
+            }
+            show(st);
+        }),
         Some("timer") if v["tag"].as_str() == Some("login_begin") => with(|st| {
             if let Err(e) = login_start(st) {
                 fail(st, e);
