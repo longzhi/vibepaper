@@ -25,7 +25,9 @@ VibePaper 是一台电子纸设备，系统是 QingOS。第一台硬件是 Kindl
 - 备份：整个 eMMC 备份在 `~/kindle-pw1/backup/`，校验和在同一个目录的 `SHA256SUMS`。波形文件在 `~/kindle-pw1/eink/`。
 - 硬件：芯片和分区查清了，在 docs/hardware.md。
 - QingOS 这头：架构 `armv7` 在 QEMU 里开机，验收过。在 qingos 的分支 `claude/awesome-bouman-523a21`，PR longzhi/qingos#237，还没合。
-- 这个仓库还没有机型、产品配置和 app。
+- 微信读书 app 写好了，在 `apps/weread/`。对着假的服务端全跑通了，真账号还没试。做法和没验过的事在 docs/weread.md。
+- 产品配置在 `product/`，机型先用 qingos 的参考机型 `qemu`。`product/build.sh` 出 armv7 的镜像，放在 `out/armv7/`。
+- 这个仓库还没有自己的机型。
 
 ## 接下来的顺序
 
@@ -43,3 +45,5 @@ VibePaper 是一台电子纸设备，系统是 QingOS。第一台硬件是 Kindl
 
 - docs/hardware.md：芯片、分区、波形文件在哪。
 - docs/jailbreak.md：越狱、连上、备份的做法和坑。
+- docs/weread.md：微信读书 app 怎么做的、怎么验。docs/weread-research.md 是接口的调研。
+- apps/weread/：微信读书 app。product/：产品配置和出镜像的脚本。

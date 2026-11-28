@@ -1,6 +1,8 @@
-.env
+target/
 out/
+.env
 *.img
 *.wbf
 *.wrf
 .DS_Store
+apps/*/bin/

@@ -1,0 +1,21 @@
+# 微信读书：扫码登录，看书架，一页一页读。走网页版的接口，只给自己的账号用（docs/weread.md）。
+[app]
+name        = "weread"
+title       = "微信读书"
+version     = "0.1.0"
+description = "微信读书：扫码登录，看书架，一页一页读，进度报回去"
+command     = "bin/weread.cwasm"
+network     = true
+memory_mb   = 32
+pushes_per_hour = 20
+
+# 家上放一个大按钮，点了开微信读书的页。
+[layout]
+slots = ["sys:clock", "sys:date-full", "main"]
+
+[layout.grid]
+col = [
+  { slot = 1, look = "plain", scale = 2.0 },
+  { slot = 2, look = "plain" },
+  { slot = 3, look = "button", label = "微信读书", icon = "list" },
+]
