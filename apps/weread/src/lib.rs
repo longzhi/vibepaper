@@ -734,7 +734,8 @@ fn login_start(st: &mut State) -> Result<()> {
             "请用微信扫屏上的二维码，在手机上点确认。",
         )
         .with_ref("qr")
-        .with_actions(&[("login_cancel", "不登录了")])
+        // 系统自己加一个「返回」，所以卡上不放「不登录了」。卡要有一个按钮才不会自己退走。
+        .with_actions(&[("login", "换新码")])
         .urgent(),
     );
     st.login = Some(Login {
@@ -813,8 +814,8 @@ fn login_expired(st: &mut State) {
     host::push(
         Card::text("二维码过期了", "二维码过期了。点「换新码」再扫。")
             .with_ref("qr")
-            // 卡上一排要放三个按钮（系统还加一个「返回」）：名字超过三个字会折行。
-            .with_actions(&[("login", "换新码"), ("login_cancel", "不登录")])
+            // 系统自己加一个「返回」，卡上只放这一个。
+            .with_actions(&[("login", "换新码")])
             .urgent(),
     );
 }
@@ -991,11 +992,14 @@ fn render(st: &State) -> Page {
             "登录",
             Node::col(vec![
                 Node::text("用微信扫二维码").size(Size::Title).bold(),
-                Node::text("二维码在这一页上面的卡里。扫了以后在手机上点确认。五分钟里有效。")
+                Node::text("二维码在这一页上面的卡里。扫了以后在手机上点确认。五分钟里有效。卡收起来了就点「换新码」。")
                     .tone(Tone::Soft),
                 Node::text(note.clone()).tone(Tone::Accent),
                 Node::fill(),
-                Node::button("不登录了", "login_cancel"),
+                Node::row(vec![
+                    Node::button("换新码", "login").primary(),
+                    Node::button("不登录了", "login_cancel"),
+                ]),
             ]),
             "请用微信扫屏上的二维码。".to_string(),
         ),

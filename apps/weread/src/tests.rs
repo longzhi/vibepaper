@@ -449,7 +449,7 @@ fn dump_pages_for_layout_check() {
     )
     .with_from("weread")
     .with_ref("qr")
-    .with_actions(&[("login_cancel", "不登录了")]);
+    .with_actions(&[("login", "换新码")]);
     std::fs::write(format!("{dir}/qr.png"), &png).unwrap();
     dump("2-login", Some(serde_json::to_value(&card).unwrap()));
     with(|st| {
