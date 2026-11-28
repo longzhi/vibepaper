@@ -748,6 +748,8 @@ fn login_start(st: &mut State) -> Result<()> {
         note: String::new(),
     };
     host::after(2, "login");
+    // 过期单独记一个定时器：问服务端的那条线断了，到点也要告诉人。
+    host::after(LOGIN_SECS as u64, "login_deadline");
     Ok(())
 }
 
@@ -756,9 +758,11 @@ fn login_poll(st: &mut State) {
     let Some(l) = st.login.clone() else { return };
     host::log("登录：问服务端扫了没有");
     if now() > l.deadline {
-        login_fail(st, "二维码过期了。再点一次登录");
+        login_expired(st);
         return;
     }
+    // 这一次问出去没有回音（请求丢了）时，45 秒后自己再问。回音来了会把它改成更早的。
+    host::after(45, "login");
     let cookie = cookie_header(st);
     if l.skills {
         let url = format!(
@@ -799,9 +803,26 @@ fn login_poll(st: &mut State) {
     }
 }
 
+/// 二维码过期了：把屏上的码换成一张说明的卡，给一个换新码的按钮。
+fn login_expired(st: &mut State) {
+    if st.login.is_none() {
+        return;
+    }
+    login_fail(st, "二维码过期了。点「登录」换一个新码");
+    // 记号和二维码那张卡一样：新卡顶掉旧卡，过期的码不留在屏上。
+    host::push(
+        Card::text("二维码过期了", "二维码过期了。点「换新码」再扫。")
+            .with_ref("qr")
+            // 卡上一排要放三个按钮（系统还加一个「返回」）：名字超过三个字会折行。
+            .with_actions(&[("login", "换新码"), ("login_cancel", "不登录")])
+            .urgent(),
+    );
+}
+
 fn login_fail(st: &mut State, why: &str) {
     st.login = None;
     host::cancel("login");
+    host::cancel("login_deadline");
     st.view = View::Error {
         text: why.to_string(),
     };
@@ -819,6 +840,7 @@ fn login_done(st: &mut State, vid: &str, access: &str, refresh: &str) {
     st.saved.skey_at = now();
     st.login = None;
     host::cancel("login");
+    host::cancel("login_deadline");
     save(st);
     host::push(Card::notice("微信读书登录好了"));
     st.view = match fetch_shelf(st) {
@@ -884,7 +906,7 @@ fn login_reply(st: &mut State, result: Result<Reply>) {
                     note: "验证码不对，再输一次".into(),
                 };
             }
-            "LOGIN_TIMEOUT" | "OTP_EXPIRED" => login_fail(st, "登录超时了。再点一次登录"),
+            "LOGIN_TIMEOUT" | "OTP_EXPIRED" => login_expired(st),
             _ => again(st, 2),
         }
         return;
@@ -1274,6 +1296,7 @@ fn on_action(st: &mut State, key: &str, item: Option<&str>) {
             ("login_cancel", _) => {
                 st.login = None;
                 host::cancel("login");
+                host::cancel("login_deadline");
                 st.view = if logged_in(st) {
                     View::Shelf { page: 0 }
                 } else {
@@ -1406,6 +1429,10 @@ fn on_event(v: &Value) {
             with(|st| on_action(st, &key, item.as_deref()));
         }
         Some("timer") if v["tag"].as_str() == Some("login") => with(login_poll),
+        Some("timer") if v["tag"].as_str() == Some("login_deadline") => with(|st| {
+            login_expired(st);
+            show(st);
+        }),
         // 进度报没报上不要紧，下次翻页再报：只管登录的那个回复。
         Some("http") if v["tag"].as_str() == Some("login") => with(|st| {
             login_reply(st, Reply::parse(v));

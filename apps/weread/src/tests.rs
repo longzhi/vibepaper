@@ -541,3 +541,31 @@ fn dump_fixtures_for_fake_server() {
     // 请求体里的 c 是散列过的章编号：给服务端一张对照表。
     w("chapter-ids.json", &j(Value::Object(map)));
 }
+
+#[test]
+fn expired_qr_tells_the_person_and_offers_a_new_one() {
+    let _g = fresh();
+    net::test::set(move |req| {
+        let url = url_of(req);
+        if url.ends_with("/api/auth/getLoginUid") {
+            return Ok(net::test::json_reply(json!({ "uid": "uid-1234" })));
+        }
+        Ok(net::test::json_reply(json!({ "succeed": false, "logicCode": "WAIT" })))
+    });
+    first_page();
+    act("login");
+    assert!(page_text().contains("用微信扫二维码"));
+    // 问服务端的那条线没有回音时，过期的定时器自己到点。
+    on_event(&json!({ "kind": "timer", "tag": "login_deadline" }));
+    let text = page_text();
+    assert!(text.contains("二维码过期了"), "{text}");
+    with(|st| assert!(st.login.is_none()));
+    // 页上有「登录」：点了出新码。
+    act("login");
+    assert!(page_text().contains("用微信扫二维码"));
+    with(|st| assert!(st.login.is_some()));
+    // 过期以后晚到的定时器不再弄坏新的一轮。
+    with(|st| st.login = None);
+    on_event(&json!({ "kind": "timer", "tag": "login_deadline" }));
+    assert!(!page_text().contains("二维码过期了"));
+}
