@@ -21,7 +21,7 @@ VibePaper 是一台电子纸设备，系统是 QingOS。第一台硬件是 Kindl
 
 ## 现在到哪了（2026-11-28 晚）
 
-- **VibePaper 在真机上跑起来了**：主线内核 7.1 经 kexec 从出厂系统里起来，QingOS 在内存里跑，电子纸上画出了家和微信读书的页。
+- **VibePaper 在真机上跑起来了**：主线内核 7.3 经 kexec 从出厂系统里起来，QingOS 在内存里跑，电子纸上画出了家和微信读书的页。
   不写出厂的分区，重启 Kindle 就回到出厂系统。做法在 docs/boot.md，一条命令：`product/kindle-boot.sh`。
 - 板子在 qingos 的 `image/board/kindlepw1/`（设备树、内核补丁、引导、README）。内核不是厂商的。
 - 主线内核下认到的：电子纸（1024×758，转 270 度竖着用）、触摸、Wi‑Fi 芯片（固件装上了，有 `wlan0`）、eMMC、USB 调试线、前光（没试亮度）。
