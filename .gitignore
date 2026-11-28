@@ -1,0 +1,6 @@
+.env
+out/
+*.img
+*.wbf
+*.wrf
+.DS_Store
