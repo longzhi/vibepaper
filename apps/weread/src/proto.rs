@@ -489,3 +489,24 @@ mod tests {
         assert_eq!(paginate(&[], 20, 10).len(), 1);
     }
 }
+
+#[cfg(test)]
+mod probe {
+    /// 调真数据用：WR_PROBE=<前缀> 时读 <前缀>.e_0、.e_1、.e_3，只报解没解出来、几段。平时不跑。
+    #[test]
+    fn decode_saved_shards() {
+        let Ok(p) = std::env::var("WR_PROBE") else { return };
+        let parts: Vec<String> = ["e_0", "e_1", "e_3"].iter().map(|n| std::fs::read_to_string(format!("{p}.{n}")).unwrap()).collect();
+        let refs: Vec<&str> = parts.iter().map(String::as_str).collect();
+        let body = super::decode_shards(&refs);
+        eprintln!("PROBE decoded={} paras={:?}", body.is_some(), body.as_deref().map(|b| super::paragraphs(b).len()));
+        if let Ok(h) = std::env::var("WR_PROBE_HTML") {
+            let html = std::fs::read_to_string(h).unwrap();
+            let at = html.find("id=\"js_content\"").unwrap();
+            let rest = &html[at..];
+            let rest = &rest[rest.find('>').unwrap() + 1..];
+            let ps = super::paragraphs(&rest[..rest.find("<script").unwrap_or(rest.len())]);
+            eprintln!("PROBE mp paras={} chars={} longest={}", ps.len(), ps.iter().map(|p| p.chars().count()).sum::<usize>(), ps.iter().map(|p| p.chars().count()).max().unwrap_or(0));
+        }
+    }
+}

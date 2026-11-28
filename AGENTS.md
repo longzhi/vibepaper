@@ -28,6 +28,8 @@ VibePaper 是一台电子纸设备，系统是 QingOS。第一台硬件是 Kindl
 - 微信读书 app 在 `apps/weread/`，用 Pulley 解释着跑。真机上走到了登录：屏上出了微信读书给的二维码。扫码以后的书架、读书、翻页只对着假的服务端验过。
 - 联网现在走 USB 线借 Mac 的网（`product/tether.py`，内核命令行 `qing.proxy=`）。Wi‑Fi 还没在这块芯片上连过。
 - 状态盘是用户盘上的 `vp/state.img`：登录和设置重启后还在。
+- 在线升级做了（11-28），机制和 VibePlay 一样：两个槽、签名的发布清单、三次起不来退回。真机上升级和退回都验过。
+  发布现在放在这台 Mac 上，经借网的代理给设备。做法和限制在 docs/ota.md。
 - 备份：整个 eMMC 在 `~/kindle-pw1/backup/`。波形文件、Wi‑Fi 固件在 `~/kindle-pw1/`，不进仓库。
 
 ## 还没做、没验的
@@ -46,5 +48,6 @@ VibePaper 是一台电子纸设备，系统是 QingOS。第一台硬件是 Kindl
 - docs/jailbreak.md：越狱、连上、备份的做法和坑。
 - docs/waveform.md：电子纸的波形文件怎么用。docs/wifi.md：Wi‑Fi 的驱动和固件。两份都没在设备上验。
 - docs/boot.md：怎么把 VibePaper 起到 Kindle 上。
+- docs/ota.md：在线升级怎么发、设备怎么装、现在的限制。
 - docs/weread.md：微信读书 app 怎么做的、怎么验。docs/weread-research.md 是接口的调研。
 - apps/weread/：微信读书 app。machine/：机型。product/：产品配置、出镜像和在 Mac 上跑的脚本。

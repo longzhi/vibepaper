@@ -45,6 +45,10 @@ fn pump() {
 
 fn act(key: &str) {
     on_event(&json!({ "kind": "action", "key": key, "card": PAGE }));
+    // 「登录」先换页，真去取编号放在定时器里：测试里让它马上到点。
+    if key == "login" {
+        on_event(&json!({ "kind": "timer", "tag": "login_begin" }));
+    }
 }
 
 fn tap_item(k: &str) {

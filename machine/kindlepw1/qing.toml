@@ -40,7 +40,8 @@ enabled = true
 device = "/dev/dri/card0"            # 电子纸驱动 mxc-epdc 出的 DRM 设备
 form = "desk"
 front_secs = 45
-rotate = 90                          # 面板是横着扫的 1024×758，转成竖的 758×1024 用。方向不对就换 270
+rotate = 90                          # 面板是横着扫的 1024×758，转成竖的 758×1024 用。真机上内核命令行的 qing.rotate=270 盖过它
+touch_rotate = 0                     # 触摸屏自己按竖着的 758×1024 报坐标，不跟着面板转（11-28 真机上量的）
 panel = "epaper"                     # 电子纸：只交变了的那块，隔几次整屏刷一次去残影
 full_every = 8
 

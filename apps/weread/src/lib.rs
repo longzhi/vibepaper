@@ -51,6 +51,9 @@ struct Chapter {
     uid: i64,
     idx: i64,
     title: String,
+    /// 公众号的文章：文章的编号。书的章没有。
+    #[serde(default)]
+    review: String,
 }
 
 #[derive(Default, Clone, serde::Serialize, serde::Deserialize)]
@@ -353,7 +356,62 @@ fn fetch_shelf(st: &mut State) -> Result<()> {
     Ok(())
 }
 
+/// 书架上的公众号：编号是 MP_WXS_ 开头的。
+fn is_mp(book_id: &str) -> bool {
+    book_id.starts_with("MP_WXS_")
+}
+
+/// 公众号最新的那一篇，当成只有一章的书。
+/// 更早的文章列表（/web/mp/articles）要带网页版算出来的一个签名头，没有它服务端回 -2041。这里取不到。
+fn fetch_mp_latest(st: &mut State, book: &Book) -> Result<Vec<Chapter>> {
+    let r = call(
+        st,
+        "GET",
+        &format!("/web/mp/cover?bookId={}", proto::uri(&book.id)),
+        None,
+        &format!("{BASE}/"),
+    )?;
+    let v = r.json();
+    let review = v["reviewId"].as_str().unwrap_or("");
+    if review.is_empty() {
+        bail!("这个公众号的文章取不到：{}", brief(&r));
+    }
+    // 存正文用的编号：从文章的编号算一个数，新文章来了就是另一个。
+    let uid = review
+        .bytes()
+        .fold(0i64, |a, b| (a.wrapping_mul(131) + b as i64) & 0x7fff_ffff_ffff);
+    Ok(vec![Chapter {
+        uid,
+        idx: 1,
+        title: v["title"].as_str().unwrap_or("最新的一篇").to_string(),
+        review: review.to_string(),
+    }])
+}
+
+/// 公众号文章的正文：网页里 id="js_content" 的那一块。网页有 4 MB，大半是脚本。
+fn fetch_mp_text(st: &mut State, ch: &Chapter) -> Result<String> {
+    let r = call(
+        st,
+        "GET",
+        &format!("/web/mp/content?reviewId={}", proto::uri(&ch.review)),
+        None,
+        &format!("{BASE}/"),
+    )?;
+    let html = r.text();
+    let at = html
+        .find("id=\"js_content\"")
+        .ok_or_else(|| anyhow!("这篇文章的正文找不到。可能是微信改了网页"))?;
+    let rest = &html[at..];
+    let start = rest.find('>').map(|i| i + 1).unwrap_or(0);
+    let rest = &rest[start..];
+    let end = rest.find("<script").unwrap_or(rest.len());
+    Ok(rest[..end].to_string())
+}
+
 fn fetch_chapters(st: &mut State, book: &Book) -> Result<Vec<Chapter>> {
+    if is_mp(&book.id) {
+        return fetch_mp_latest(st, book);
+    }
     let r = call(
         st,
         "POST",
@@ -377,6 +435,7 @@ fn fetch_chapters(st: &mut State, book: &Book) -> Result<Vec<Chapter>> {
                 uid: c["chapterUid"].as_i64()?,
                 idx: c["chapterIdx"].as_i64().unwrap_or(0),
                 title: c["title"].as_str().unwrap_or("").to_string(),
+                review: String::new(),
             })
         })
         .collect();
@@ -388,6 +447,9 @@ fn fetch_chapters(st: &mut State, book: &Book) -> Result<Vec<Chapter>> {
 
 /// 服务端记的进度：读到哪一章、章里第几个字。
 fn fetch_progress(st: &mut State, book: &Book) -> Option<(i64, usize)> {
+    if is_mp(&book.id) {
+        return None;
+    }
     let path = format!(
         "/web/book/getProgress?bookId={}&_={}",
         proto::uri(&book.id),
@@ -443,6 +505,24 @@ fn fetch_text(st: &mut State, book: &Book, ch: &Chapter) -> Result<Vec<String>> 
             .map(str::to_string)
             .collect());
     }
+    if is_mp(&book.id) {
+        // 公众号不报进度：把上一本书留下的值清掉。
+        st.psvts.clear();
+        st.token.clear();
+        let paras = proto::paragraphs(&fetch_mp_text(st, ch)?);
+        if paras.is_empty() {
+            bail!("这篇文章是空的（可能只有图）");
+        }
+        let _ = host::data_write(&key, paras.join("\n").as_bytes());
+        st.saved.cached.retain(|k| k != &key);
+        st.saved.cached.push(key);
+        while st.saved.cached.len() > KEEP_CHAPTERS {
+            let old = st.saved.cached.remove(0);
+            let _ = host::data_delete(&old);
+        }
+        save(st);
+        return Ok(paras);
+    }
     let page = call(
         st,
         "GET",
@@ -486,30 +566,39 @@ fn fetch_text(st: &mut State, book: &Book, ch: &Chapter) -> Result<Vec<String>> 
         Ok(r.text())
     };
 
-    let first = shard(st, "e_0")?;
-    let t = first.trim();
-    // 网文是纯文本的格式：问 e_0 回来一段 JSON，要换成 t_0、t_1。
-    let names: &[&str] = if t.starts_with('{') && t.contains("\"bookId\"") {
-        &["t_0", "t_1"]
-    } else {
-        &["e_0", "e_1", "e_3"]
-    };
-    let mut parts = Vec::new();
-    for (i, name) in names.iter().enumerate() {
-        let p = if i == 0 && names[0] == "e_0" {
-            first.clone()
+    // 分片偶尔有一段对不上（11-28 真机上碰到过一次，重来就好）：解不出来时整章重取一次。
+    let mut body = None;
+    for attempt in 0..2 {
+        let first = shard(st, "e_0")?;
+        let t = first.trim();
+        // 网文是纯文本的格式：问 e_0 回来一段 JSON，要换成 t_0、t_1。
+        let names: &[&str] = if t.starts_with('{') && t.contains("\"bookId\"") {
+            &["t_0", "t_1"]
         } else {
-            shard(st, name)?
+            &["e_0", "e_1", "e_3"]
         };
-        let p = p.trim().to_string();
-        if p.is_empty() || p == "{}" {
-            bail!("这一章读不了。可能没买，或者登录过期了");
+        let mut parts = Vec::new();
+        for (i, name) in names.iter().enumerate() {
+            let p = if i == 0 && names[0] == "e_0" {
+                first.clone()
+            } else {
+                shard(st, name)?
+            };
+            let p = p.trim().to_string();
+            if p.is_empty() || p == "{}" {
+                bail!("这一章读不了。可能没买，或者登录过期了");
+            }
+            parts.push(p);
         }
-        parts.push(p);
+        let refs: Vec<&str> = parts.iter().map(String::as_str).collect();
+        body = proto::decode_shards(&refs);
+        if body.is_some() {
+            break;
+        }
+        let lens: Vec<usize> = parts.iter().map(String::len).collect();
+        host::log(&format!("正文解不出来（第 {} 次）：分片 {names:?}，长度 {lens:?}", attempt + 1));
     }
-    let refs: Vec<&str> = parts.iter().map(String::as_str).collect();
-    let body = proto::decode_shards(&refs)
-        .ok_or_else(|| anyhow!("这一章的正文解不出来。可能是微信读书改了网页"))?;
+    let body = body.ok_or_else(|| anyhow!("这一章的正文解不出来。可能是微信读书改了网页"))?;
     let paras = proto::paragraphs(&body);
     if paras.is_empty() {
         bail!("这一章是空的");
@@ -843,7 +932,8 @@ fn login_done(st: &mut State, vid: &str, access: &str, refresh: &str) {
     host::cancel("login");
     host::cancel("login_deadline");
     save(st);
-    host::push(Card::notice("微信读书登录好了"));
+    // 记号和二维码那张卡一样：顶掉它。这张没有按钮，过一会儿自己退走，露出书架。
+    host::push(Card::notice("微信读书登录好了").with_ref("qr"));
     st.view = match fetch_shelf(st) {
         Ok(()) => View::Shelf { page: 0 },
         Err(e) => View::Error {
@@ -1296,7 +1386,16 @@ fn turn(st: &mut State, forward: bool) -> Result<()> {
 fn on_action(st: &mut State, key: &str, item: Option<&str>) {
     let r: Result<()> = (|| {
         match (key, item) {
-            ("login", _) => login_start(st)?,
+            ("login", _) => {
+                // 取登录的编号要联网，几秒钟。先把页换掉，人看得到点中了；真去取放在定时器里。
+                st.login = None;
+                host::cancel("login");
+                host::cancel("login_deadline");
+                st.view = View::Login {
+                    note: "在取二维码，等几秒…".into(),
+                };
+                host::after(0, "login_begin");
+            }
             ("login_cancel", _) => {
                 st.login = None;
                 host::cancel("login");
@@ -1433,6 +1532,12 @@ fn on_event(v: &Value) {
             with(|st| on_action(st, &key, item.as_deref()));
         }
         Some("timer") if v["tag"].as_str() == Some("login") => with(login_poll),
+        Some("timer") if v["tag"].as_str() == Some("login_begin") => with(|st| {
+            if let Err(e) = login_start(st) {
+                fail(st, e);
+            }
+            show(st);
+        }),
         Some("timer") if v["tag"].as_str() == Some("login_deadline") => with(|st| {
             login_expired(st);
             show(st);

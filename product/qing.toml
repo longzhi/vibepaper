@@ -4,3 +4,13 @@
 # 路径从这个文件所在的目录算。
 [[image.app]]
 path = "../apps/weread"
+
+# 在线升级（qingos 的 docs/adr/0060）：设备取 <url>/<machine>/<channel>.json，比自己新就能装。
+# 认哪把公钥：product/update-keys/ 里的。私钥在仓库外（~/.config/qing/vibepaper-ota.key）。
+# url 现在指到开发时的升级服务器（product/tether.py 借网时一起给）。定了发布放在哪以后换成 https 的地址。
+[update]
+url = "http://qing.update"
+product = "vibepaper"
+machine = "kindlepw1"
+version = "0.1.1"
+channel = "stable"
