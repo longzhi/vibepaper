@@ -274,11 +274,9 @@ fn renew(st: &mut State) -> Result<()> {
         save(st);
         return Ok(());
     }
-    if v["errCode"].as_i64() == Some(-12013) || v["errCode"].as_i64() == Some(-2013) {
-        st.saved.cookies.retain(|k, _| k == "wr_fp");
-        save(st);
-        bail!("登录过期了，要重新扫码");
-    }
+    // 续不了不等于登录没了。11-28 真机上：扫码登录（weread-skills 那一套）拿到的登录，续期总是回 -12013，
+    // 可是原来的 wr_skey 一个多小时后还管用。那天这里一回 -12013 就把登录清掉，人白白要重新扫码。
+    // 所以这里不清。登录到底还在不在，看真的那次请求（`call`）。
     bail!("续期没成：{}", brief(&r))
 }
 
@@ -310,12 +308,16 @@ fn call(
         bail!("微信读书说请求太勤了。过五分钟再试");
     }
     if expired(&r) {
-        renew(st)?;
-        let r = send(st, method, path, body, referer)?;
-        if expired(&r) {
-            bail!("登录过期了，要重新扫码");
+        // 续得上就再来一次。续不上、或者再来一次还是过期：登录真的没了，清掉，让人重新扫码。
+        if renew(st).is_ok() {
+            let r = send(st, method, path, body, referer)?;
+            if !expired(&r) {
+                return Ok(r);
+            }
         }
-        return Ok(r);
+        st.saved.cookies.retain(|k, _| k == "wr_fp");
+        save(st);
+        bail!("登录过期了，要重新扫码");
     }
     Ok(r)
 }

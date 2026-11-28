@@ -578,3 +578,38 @@ fn expired_qr_tells_the_person_and_offers_a_new_one() {
     on_event(&json!({ "kind": "timer", "tag": "login_deadline" }));
     assert!(!page_text().contains("二维码过期了"));
 }
+
+#[test]
+fn a_failed_renewal_does_not_throw_away_a_login_that_still_works() {
+    let _g = fresh();
+    // 真机上碰到的：登录了一个多小时，先去续期，服务端回 -12013，可是原来的 wr_skey 还管用。
+    let inner = server(Arc::new(StdMutex::new("SKEY1".to_string())));
+    net::test::set(move |req| {
+        if url_of(req).contains("/web/login/renewal") {
+            return Ok(net::test::json_reply(json!({ "errCode": -12013, "errMsg": "微信登录授权已过期" })));
+        }
+        inner(req)
+    });
+    log_in_directly();
+    with(|st| st.saved.skey_at = now() - 4000);
+    act("refresh");
+    assert!(page_text().contains("新书"), "{}", page_text());
+    with(|st| assert_eq!(st.saved.cookies["wr_skey"], "SKEY1", "登录还在"));
+}
+
+#[test]
+fn a_login_that_is_really_gone_asks_for_a_new_scan() {
+    let _g = fresh();
+    // 服务端不认手里的 wr_skey，续期也不成：这才清掉登录。
+    let inner = server(Arc::new(StdMutex::new("SKEY0".to_string())));
+    net::test::set(move |req| {
+        if url_of(req).contains("/web/login/renewal") {
+            return Ok(net::test::json_reply(json!({ "errCode": -12013, "errMsg": "微信登录授权已过期" })));
+        }
+        inner(req)
+    });
+    log_in_directly();
+    act("refresh");
+    assert!(page_text().contains("重新扫码"), "{}", page_text());
+    with(|st| assert!(!st.saved.cookies.contains_key("wr_skey")));
+}
