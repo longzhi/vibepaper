@@ -471,3 +471,73 @@ fn dump_pages_for_layout_check() {
     act("format");
     dump("7-format", None);
 }
+
+/// 给假的服务端（tools/fake_server.py）出数据：书架、目录、阅读页、三章编好的分片。
+/// 正文是真实的长度（一章两万字左右），在虚拟机里量解码要多久用。
+/// `WEREAD_FIXTURES=目录 cargo test -p weread dump_fixtures_for_fake_server`
+#[test]
+fn dump_fixtures_for_fake_server() {
+    let Ok(dir) = std::env::var("WEREAD_FIXTURES") else {
+        return;
+    };
+    let w = |name: &str, body: &[u8]| std::fs::write(format!("{dir}/{name}"), body).unwrap();
+    let j = |v: Value| serde_json::to_vec(&v).unwrap();
+    w(
+        "shelf.json",
+        &j(json!({ "books": [
+        { "bookId": "43208843", "title": "测试用的长篇", "author": "假的服务端", "readUpdateTime": 9 },
+        { "bookId": "100", "title": "另一本书", "author": "某人", "readUpdateTime": 5 }
+    ], "bookProgress": [] })),
+    );
+    let uids = [2i64, 119, 120];
+    let titles = ["第一章 开头", "第二章 后来", "第三章 结尾"];
+    w(
+        "chapters.json",
+        &j(
+            json!({ "data": [{ "bookId": "43208843", "updated": uids.iter().zip(titles).enumerate().map(|(i, (u, t))| json!({ "chapterUid": u, "chapterIdx": i + 1, "title": t })).collect::<Vec<_>>() }] }),
+        ),
+    );
+    w(
+        "progress.json",
+        &j(
+            json!({ "book": { "chapterUid": 2, "chapterIdx": 1, "chapterOffset": 0, "progress": 1 } }),
+        ),
+    );
+    w("reader.html", br#"<html><script>window.__INITIAL_STATE__={"reader":{"psvts":"abc123ps","pclts":"x","token":"tok9"}};(function(){})()</script></html>"#);
+    let sentence = [
+        "天色暗下来的时候，他把书合上，放在窗台上。",
+        "远处有人在喊一个名字，喊了三遍，没有人答应。",
+        "“你到底想说什么？”她问。他没有回答，只是看着屏上的字一行一行地出现。",
+        "这块电子纸刷新得很慢，可是字很清楚，像印在纸上一样。",
+    ];
+    let mut map = serde_json::Map::new();
+    for (n, (uid, title)) in uids.iter().zip(titles).enumerate() {
+        let mut x = format!("<html><head><title>{title}</title><style>p{{text-indent:2em}}</style></head><body><h1>{title}</h1>");
+        for p in 0..160 {
+            x.push_str("<p>");
+            for s in 0..3 {
+                x.push_str(sentence[(p + s + n) % sentence.len()]);
+            }
+            x.push_str(&format!("（第 {} 段）</p>", p + 1));
+        }
+        x.push_str("</body></html>");
+        let whole = proto::encode(&x);
+        let enc = &whole[32..];
+        let (a, rest) = enc.split_at(enc.len() / 3);
+        let (m, z) = rest.split_at(rest.len() / 2);
+        for (name, part) in [("e_0", a), ("e_1", m), ("e_3", z)] {
+            w(
+                &format!("shard-{uid}-{name}.txt"),
+                format!(
+                    "{}{}",
+                    format!("{:x}", md5::compute(part.as_bytes())).to_uppercase(),
+                    part
+                )
+                .as_bytes(),
+            );
+        }
+        map.insert(proto::e(&uid.to_string()), json!(uid));
+    }
+    // 请求体里的 c 是散列过的章编号：给服务端一张对照表。
+    w("chapter-ids.json", &j(Value::Object(map)));
+}

@@ -15,6 +15,20 @@ use std::sync::Mutex;
 
 const BASE: &str = "https://weread.qq.com";
 const PAGE: &str = "main";
+/// 测试用：这个设置项写了，就不连微信读书，连它（假的服务端，tools/fake_server.py）。
+const BASE_KEY: &str = "WEREAD_BASE";
+
+/// 真去连的地址。平时就是原样；测试时把前面的主机换掉。
+fn real(url: &str) -> String {
+    match host::setting(BASE_KEY).filter(|b| !b.trim().is_empty()) {
+        Some(b) => format!(
+            "{}{}",
+            b.trim().trim_end_matches('/'),
+            url.strip_prefix(BASE).unwrap_or(url)
+        ),
+        None => url.to_string(),
+    }
+}
 /// 登录最多等几秒。
 const LOGIN_SECS: i64 = 300;
 /// 两次上报进度最少隔几秒。
@@ -217,7 +231,7 @@ fn send(
         headers.push(("Origin", BASE));
         headers.push(("Content-Type", "application/json;charset=UTF-8"));
     }
-    let r = net::http(method, &url, &headers, bytes.as_deref())
+    let r = net::http(method, &real(&url), &headers, bytes.as_deref())
         .map_err(|e| anyhow!("连不上微信读书：{e}"))?;
     take_cookies(st, &r);
     Ok(r)
@@ -655,7 +669,7 @@ fn report(st: &mut State, first: bool) {
     ];
     net::http_start(
         "POST",
-        &format!("{BASE}/web/book/read"),
+        &real(&format!("{BASE}/web/book/read")),
         &headers,
         Some(&serde_json::to_vec(&body).unwrap_or_default()),
         "read",
@@ -755,7 +769,7 @@ fn login_poll(st: &mut State) {
         let referer = format!("{BASE}/r/weread-skills");
         net::http_start(
             "GET",
-            &url,
+            &real(&url),
             &[
                 ("User-Agent", proto::UA),
                 ("Referer", referer.as_str()),
@@ -777,7 +791,7 @@ fn login_poll(st: &mut State) {
         ];
         net::http_start(
             "POST",
-            &format!("{BASE}/web/login/getinfo"),
+            &real(&format!("{BASE}/web/login/getinfo")),
             &headers,
             Some(&body),
             "login",
@@ -1403,6 +1417,13 @@ fn on_event(v: &Value) {
 
 /// 起来的时候交第一页：登录了给书架，没登录给欢迎页。家上的按钮开的就是它。
 fn first_page() {
+    // 家上的按钮要有一张钉着的卡才算有内容：没有的话，系统不用这个 app 的版面。
+    host::push(
+        Card::text("点开看书架，接着读", "")
+            .with_title("微信读书")
+            .with_ref(PAGE)
+            .pinned(),
+    );
     with(|st| {
         st.view = if !logged_in(st) {
             View::Welcome
@@ -1446,6 +1467,11 @@ impl Capability for Shelf {
         )
         .risk(Risk::Remote)
         .preview("联网看微信读书的书架")
+        .setting(SettingSpec::text(
+            BASE_KEY,
+            "测试用的服务器地址",
+            "平时空着。写了就不连微信读书，连这个地址",
+        ))
         .intent("微信读书 书架")
         .intent("打开 微信读书")
         .intent("我 的 书架")

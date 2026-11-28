@@ -1,0 +1,91 @@
+# 机型 vibepaper-qemu：VibePaper 在 QEMU 里的样子（32 位 ARM 的 virt）。照 qingos 的参考机型 qemu 写的，
+# 差别：不预装 qingos 自带的 app，没有样板的 agent 和 app 设置。板子 kindlepw1 能开机以后，这里换成真设备的配置。
+
+[image]
+# qingos 自带的 app 一个都不预装：这台设备是用来读书的。产品的 app 在 product/qing.toml 的 [[image.app]] 里。
+apps = []
+
+[device]
+name = "vibepaper"
+language = "zh"
+timezone = "+08:00"   # 内核只有 UTC，镜像没有 tzdata：写和 UTC 的差
+place = { name = "北京", lat = 39.9042, lon = 116.4074 }   # QEMU 里先给一个；真设备不写，第一次开机人设（docs/adr/0016）
+
+[user]
+name = "dragon"
+
+[model]
+backend = "mock"                      # 做镜像时给 QING_MODEL_KEY 就换成真模型（见 image/build.sh）
+model = "claude-haiku-4-5-20251001"
+api_key_file = "/var/qing/model.key"   # 状态盘上；做镜像时给的 key 开机会从 /etc/qing/model.key 放过去
+
+[model.roles]
+speak = "main"     # 系统的话合成出声。假模型合成一段 440 Hz 的短音，smoke.sh 在 QEMU 录下的喇叭里找它。
+                   # 真合成要一个会合成的后端（docs/MODEL.md）；main 换成 Claude 以后它不会合成，日志里报一次
+
+[guard]
+confirm_timeout_secs = 45     # 问题念完之后等按键多久
+
+[storage]
+path = "/var/qing/qing.db"
+
+[net]
+dhcp = true          # 第一块网卡用 DHCP；拿到的 DNS 也给要上网的能力进程
+timeout_secs = 15
+mdns = "qing"        # 局域网里叫 qing.local（QEMU 的用户态网络传不出组播，板子上才有用）
+ntp = ["pool.ntp.org"]  # 联网之后对时，之后每小时一次；设备没有电池供电的时钟
+
+[audio]
+enabled = true                       # 音频进程 qaudio：声卡、按 A 之后断句，被隔离，没有网络
+command = "/bin/qaudio"
+alsa = "auto"                        # 第一块声卡；QEMU 里是 virtio-snd，板子上是 USB 声卡
+memory_mb = 64
+
+[bridge]
+serial = "/dev/ttyS1"    # 到 MCU 的串口：QEMU 里是第二个串口（宿主机上的 unix socket，接 qmcu-sim）；
+                         # UNO Q 上换成 MPU 和 STM32 之间的那条线（上板时定）
+baud = 115200
+near_cm = 80             # 距离传感器报的数小于这个就算“有人走近”
+
+[screen]
+enabled = true                       # 小屏：可选的脸。QEMU 里是 virtio-gpu；没屏的设备关掉或者不带 screen 特性编
+device = "/dev/dri/card0"
+form = "desk"                        # desk 桌面终端（全画）/ watch 手表（标题和两行）/ band 手环（只念的话的第一句）/ handheld 掌机（全画）
+front_secs = 45                      # 最前面的卡停多久再退进卡流
+# rotate = 90                        # 屏转几度用（0 / 90 / 180 / 270）：竖的面板横着用写 90 或 270，画面和触摸都在用户态转
+# panel = "epaper"                   # 面板是电子纸：只交变了的矩形（DIRTYFB），不画会动的东西，默认用黑白灰的主题。面板横着扫、竖着用时 rotate 照转
+# full_every = 8                     # 电子纸：隔几次大的局部刷新做一次整屏刷新，清残影。0 是不做
+# touch_rotate = 0                   # 触摸屏转几度才和画面对上。不写就和 rotate 一样
+# 主题（docs/adr/0017）不写，用默认的。家庭时光屏的那组在 image/product/family-display/。
+# [screen.layout]                    # 版面（docs/adr/0008）：镜像自己写版式。设置里存的优先；没写时用第一个带 [layout] 的 app 的建议
+# slots = ["family:photo", "sys:clock", "family:today", "family:lunar", "sys:date"]
+# grid = { row = [{ col = [{ slot = 2, big = true }, { row = [{ slot = 5 }, { slot = 4 }] }, { slot = 3 }], w = 3 }, { slot = 1, w = 2 }] }   # 设计稿的「时间优先」
+
+# 主题（qingos 的 docs/adr/0017）：电子纸只有 16 级灰，所以黑字白底、按钮描边、没有阴影。
+[screen.theme]
+paper = "#ffffff"
+card = "#ffffff"
+ink = "#000000"
+ink2 = "#333333"
+ink3 = "#666666"
+accent = "#000000"
+accent_ink = "#ffffff"
+blue = "#000000"
+green = "#000000"
+red = "#000000"
+line = "#777777"
+press = "outline"
+card_look = "flat"
+shadow = 0
+
+# 节奏：app 主动推的卡什么时候放。免打扰时段攒着，过了一起放；人在说话时也先攒着。
+[rhythm]
+quiet_from = ""        # 比如 "22:30"
+quiet_to   = ""        # 比如 "07:00"
+hold_while_talking = true
+
+[console]
+enabled = true
+listen = "0.0.0.0:80"    # 局域网控制台：手机浏览器打开 http://<设备地址>/，口令印在串口上
+code = ""                # 空着就每次开机随机四位；想固定就写在这
+keys = true              # 网页上的 A/B/C 算实体键。板子接好 MCU 之后改成 false，不可逆的事只认真键

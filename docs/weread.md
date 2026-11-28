@@ -41,7 +41,7 @@ app 在 `apps/weread/`。它用 Rust 写，编成 wasm。在 32 位 ARM 上由 P
 ## 怎么验
 
 ```sh
-cargo test -p weread                                  # 16 条，服务端是假的
+cargo test -p weread                                  # 服务端是假的
 cargo build --release --target wasm32-unknown-unknown -p weread
 ```
 
@@ -55,6 +55,18 @@ QING_PAGE=/tmp/shots/5-reader.json QING_SHOTS=/tmp/shots QING_PAGE_NAME=5-reader
 
 要先有字体：qingos 的 `image/get-fonts.sh`。
 
+## 在 Mac 上试（不用 Kindle）
+
+```sh
+product/build.sh          # 出 armv7 的镜像，要 Docker。第一次十几分钟
+product/run.sh fake       # 开窗口，连假的服务端：登录、书架、读书、翻页都能点
+product/run.sh            # 开窗口，连真的微信读书：用手机扫窗口里的二维码
+```
+
+- 窗口里的屏是 758×1024，和 Kindle 一样。鼠标点就是触摸。
+- 假的服务端第三次问就算扫了码。它的三章正文各一万两千字。
+- 设置项 `WEREAD_BASE` 是给这个用的：写了就不连微信读书，连它。平时空着。
+
 ## 验过的和没验过的
 
 验过：
@@ -62,6 +74,11 @@ QING_PAGE=/tmp/shots/5-reader.json QING_SHOTS=/tmp/shots QING_PAGE_NAME=5-reader
 - 登录、验证码、书架、打开书、翻页、换章、目录、续期、限流、断网接着读：对着假的服务端跑通。
 - 真的运行时（开发机）里 app 起得来。点「登录」后，它从微信读书的服务器拿到了登录的编号，推出了二维码。
 - 服务端在人没扫时攥着请求不回。运行时 20 秒超时，app 接着问。
+
+- QEMU 的 32 位 ARM 里（app 由 Pulley 解释着跑）：开机 1.4 秒，app 起来用 0.09 秒。
+  对着真的服务器，屏上出了二维码，截屏用识别库读得出来。
+  对着假的服务端，登录、书架、打开书、翻页、目录都点通了。打开一本书（取目录、进度、一章一万两千字的正文并解码），app 自己算 0.36 秒。
+  QEMU 的速度和 Kindle 的不一样，真设备上要再量。
 
 没验过（都要真账号）：
 - 扫码以后的事：服务端回的东西对不对，cookie 能不能用。

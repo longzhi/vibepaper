@@ -1,13 +1,6 @@
-# 产品 VibePaper 的配置：接在机型的配置后面（qingos 的 docs/adr/0020、0047）。
-# 现在机型用 qingos 的参考机型 qemu，只在 QEMU 里验。板子 kindlepw1 能开机以后换成这里的 machine/。
+# 产品 VibePaper 的配置：接在机型（machine/）的配置后面（qingos 的 docs/adr/0020、0047）。
+# 产品只能写机型没写的表，所以这里只有产品自己的 app。
 
-[image]
-# qingos 自带的 app 一个都不预装：这台设备是用来读书的。
-apps = []
-
-# 产品自己的 app。路径从这个文件所在的目录算。
+# 路径从这个文件所在的目录算。
 [[image.app]]
 path = "../apps/weread"
-
-[device]
-name = "vibepaper"
