@@ -46,6 +46,12 @@ consoleblank=0 rootwait ro ip=off root=/dev/mmcblk0p1 quiet eink=fslepdc video=m
 - 在 `/var/local/eink/panel/`：一个 `.wbf`（99,668 字节）和一个 `.wrf`（1,539,711 字节）。
 - 拷到了 `~/kindle-pw1/eink/`，MD5 和设备上的一致。
 - 波形文件每台设备不一样，不进仓库。
+- `.wrf` 就是主线那份电子纸驱动要的格式，原样当 `epdc.fw` 用。核对的过程在 [waveform.md](waveform.md)。
+
+## Wi‑Fi 的固件
+
+- 出厂系统里有 AR6003 的固件和这台的校准数据。从备份里取出来了，在 `~/kindle-pw1/wifi-fw/`，不进仓库。
+- 主线的 ath6kl 驱动要哪几个文件、怎么对应，在 [wifi.md](wifi.md)。
 
 ## 还没核对的
 

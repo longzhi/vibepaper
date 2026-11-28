@@ -33,7 +33,7 @@ app 在 `apps/weread/`。它用 Rust 写，编成 wasm。在 32 位 ARM 上由 P
 
 ## 要 qingos 的两处改动
 
-都在 qingos 的分支 `claude/kindle-handoff-research-574151` 上：
+都在 qingos 的分支 `claude/kindle-handoff-research-574151` 上（提交 e989d35）。出镜像时 `QINGOS=` 要指到有这个提交的 qingos，不然二维码看不到：
 
 - `crates/qmcp/src/wasm.rs`：替 app 联网的回复里带上响应头 `headers`。续期登录时，新的 cookie 只在 Set-Cookie 里。
 - `crates/qscreen/src/view.rs`：盖在页上的大卡是图卡时，把图画出来。原来只画标题和说明，二维码看不到。

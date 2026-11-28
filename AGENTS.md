@@ -46,5 +46,6 @@ VibePaper 是一台电子纸设备，系统是 QingOS。第一台硬件是 Kindl
 
 - docs/hardware.md：芯片、分区、波形文件在哪。
 - docs/jailbreak.md：越狱、连上、备份的做法和坑。
+- docs/waveform.md：电子纸的波形文件怎么用。docs/wifi.md：Wi‑Fi 的驱动和固件。两份都没在设备上验。
 - docs/weread.md：微信读书 app 怎么做的、怎么验。docs/weread-research.md 是接口的调研。
 - apps/weread/：微信读书 app。machine/：机型。product/：产品配置、出镜像和在 Mac 上跑的脚本。
