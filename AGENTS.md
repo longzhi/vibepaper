@@ -26,8 +26,9 @@ VibePaper 是一台电子纸设备，系统是 QingOS。第一台硬件是 Kindl
 - 硬件：芯片和分区查清了，在 docs/hardware.md。
 - QingOS 这头：架构 `armv7` 在 QEMU 里开机，验收过。在 qingos 的分支 `claude/awesome-bouman-523a21`，PR longzhi/qingos#237，还没合。
 - 微信读书 app 写好了，在 `apps/weread/`。对着假的服务端全跑通了，真账号还没试。做法和没验过的事在 docs/weread.md。
-- 机型在 `machine/`：现在是 QEMU 里的样子（32 位 ARM 的 virt），带一组电子纸用的黑白主题。板子能开机以后换成真设备的配置。
+- 机型在 `machine/`：`qemu`（32 位 ARM 的 virt）和 `kindlepw1`（真设备，没在设备上验）。两个都带电子纸用的黑白主题。
 - 产品配置在 `product/`。`product/build.sh` 出 armv7 的镜像，放在 `out/armv7/`。`product/run.sh` 在 Mac 上开窗口跑它。
+- `product/pack-kindle.sh` 出真机用的根文件系统。怎么在设备上起，在 docs/boot.md。
 - 这份镜像在 QEMU 里验过：开机、点开微信读书、出二维码；对着假的服务端登录、读书、翻页。
 
 ## 接下来的顺序

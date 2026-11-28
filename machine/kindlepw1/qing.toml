@@ -1,0 +1,73 @@
+# 机型 kindlepw1：VibePaper 在 Kindle Paperwhite 第一代上的配置。没在设备上验过。
+# 板子（内核、设备树）还在做，做法在 ../../docs/boot.md。照 machine/qemu 写的，差别在下面各处的注释里。
+
+[image]
+# qingos 自带的 app 一个都不预装：这台设备是用来读书的。产品的 app 在 product/qing.toml 的 [[image.app]] 里。
+apps = []
+
+[device]
+name = "vibepaper"
+language = "zh"
+timezone = "+08:00"   # 内核只有 UTC，镜像没有 tzdata：写和 UTC 的差
+place = { name = "北京", lat = 39.9042, lon = 116.4074 }   # QEMU 里先给一个；真设备不写，第一次开机人设（docs/adr/0016）
+
+[user]
+name = "dragon"
+
+[model]
+backend = "mock"                      # 做镜像时给 QING_MODEL_KEY 就换成真模型（见 image/build.sh）
+model = "claude-haiku-4-5-20251001"
+api_key_file = "/var/qing/model.key"   # 状态盘上；做镜像时给的 key 开机会从 /etc/qing/model.key 放过去
+
+[guard]
+confirm_timeout_secs = 45     # 问题念完之后等按键多久
+
+[storage]
+path = "/var/qing/qing.db"
+
+[net]
+dhcp = true
+timeout_secs = 20
+mdns = "vibepaper"   # 局域网里叫 vibepaper.local
+ntp = ["ntp.aliyun.com", "pool.ntp.org"]
+# Wi‑Fi 不写在这里：人在屏上「设置 → Wi‑Fi」里选，口令存在状态盘上。
+
+[audio]
+enabled = false                      # 这台设备没有喇叭和麦克风
+
+[screen]
+enabled = true
+device = "/dev/dri/card0"            # 电子纸驱动 mxc-epdc 出的 DRM 设备
+form = "desk"
+front_secs = 45
+rotate = 90                          # 面板是横着扫的 1024×758，转成竖的 758×1024 用。方向不对就换 270
+panel = "epaper"                     # 电子纸：只交变了的那块，隔几次整屏刷一次去残影
+full_every = 8
+
+[screen.theme]
+paper = "#ffffff"
+card = "#ffffff"
+ink = "#000000"
+ink2 = "#333333"
+ink3 = "#666666"
+accent = "#000000"
+accent_ink = "#ffffff"
+blue = "#000000"
+green = "#000000"
+red = "#000000"
+line = "#777777"
+press = "outline"
+card_look = "flat"
+shadow = 0
+
+# 节奏：app 主动推的卡什么时候放。免打扰时段攒着，过了一起放；人在说话时也先攒着。
+[rhythm]
+quiet_from = ""        # 比如 "22:30"
+quiet_to   = ""        # 比如 "07:00"
+hold_while_talking = true
+
+[console]
+enabled = true
+listen = "0.0.0.0:80"    # 局域网控制台：浏览器打开 http://<设备地址>/，口令在屏上
+code = "7412"            # 调试期间固定：屏上的家不显示口令，远程调试要知道它。交给人用以前改回空（每次开机随机）
+keys = true              # 这台设备没有实体键：屏上点确认算数（qingos 的 ADR 0056）
