@@ -45,21 +45,36 @@ touch_rotate = 0                     # 触摸屏自己按竖着的 758×1024 报
 panel = "epaper"                     # 电子纸：只交变了的那块，隔几次整屏刷一次去残影
 full_every = 8
 
+# 界面照 qingos 的 ADR 0062。这几样归产品定（ADR 0062 第 30 条）；机型写了 [screen]，产品配置加不上，所以先写在这里。
+tabs = false                         # 没有「家 / 卡流 / 设置」那排入口：家上有去 app 和设置的按钮
+exit = "top"                         # 系统的出口：只有触摸屏，点屏最上面的一条叫出系统栏
+status_bar = true                    # 家上画状态栏：钟、无线、电量
+status_tap = true                    # 状态栏能点，点了进设置
+idle_home_secs = 0                   # 没人碰屏不回家：读书时人一屏看几分钟
+asleep_secs = 600                    # 十分钟没人碰屏就睡着：画 [screen.asleep] 那一幅
+settings = ["wifi", "reading", "screen", "power", "apps", "system"]
+default_app = "weread"               # 这台设备平时用的 app
+
 [screen.theme]
-paper = "#ffffff"
-card = "#ffffff"
+paper = "#f4f4f1"                    # 设计稿的纸色。这块电子纸只有 16 级灰，它落在最白的那一级
+card = "#f4f4f1"
 ink = "#000000"
-ink2 = "#333333"
-ink3 = "#666666"
+ink2 = "#222222"
 accent = "#000000"
 accent_ink = "#ffffff"
 blue = "#000000"
 green = "#000000"
 red = "#000000"
-line = "#777777"
 press = "outline"
 card_look = "flat"
 shadow = 0
+radius = 0
+radius_small = 0
+radius_button = 0
+lo = "#dcdcd6"
+hi = "#ffffff"
+line = "#8a8a84"
+ink3 = "#555555"                     # 电子纸上浅灰的细字发虚（11-29 真机）：小字用深灰
 
 # 节奏：app 主动推的卡什么时候放。免打扰时段攒着，过了一起放；人在说话时也先攒着。
 [rhythm]

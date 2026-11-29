@@ -5,7 +5,8 @@
   python3 apps/weread/tools/fake_server.py /tmp/fx 8765
 
 app 这头：设置项 WEREAD_BASE 写 http://10.0.2.2:8765（QEMU 里宿主机的地址）。
-登录：第三次问就算扫了。之后的请求要带登录得到的 cookie。
+登录：第三次问就算扫了、在手机上点了确认。之后的请求要带登录得到的 cookie。
+封面：书架的数据里没有封面的地址，所以 app 不取封面。
 """
 import json, os, sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer

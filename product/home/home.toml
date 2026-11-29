@@ -1,0 +1,313 @@
+# VibePaper 的家：照设计稿（Main、HomeSignedOut）一个元素一个元素摆。
+# 家是系统的页。这里只说摆在哪。字从微信读书钉在家上的两张卡里取：now（接着读）、recent（最近的书）。
+# 上面的状态栏是系统画的，不在这里。这份坐标照状态栏下面的那一块画：758 × 968。
+# 字段的名字是和 app 的合同，写在 docs/weread.md。
+size = [758, 968]
+background = "paper"
+
+# —— 登录了，有读过的书：接着读 ——
+[[item]]
+at = [0, 0, 758, 342]
+tap = "go:{now.go}"
+when = "{now.has_book}"
+
+[[item]]
+at = [32, 40, 190, 266]
+fill = "lo"
+border = ["ink", 2]
+when = "{now.has_book}"
+
+[[item]]
+at = [48, 60, 158, 130]
+text = "{now.title}"
+font = "serif"
+size = 34
+weight = 700
+leading = 1.2
+lines = 3
+when = "{now.has_book}"
+
+[[item]]
+at = [32, 40, 190, 266]
+image = "{now}"
+border = ["ink", 2]
+when = "{now.has_book}"
+
+[[item]]
+at = [254, 40, 472, 24]
+text = "接着读"
+size = 18
+weight = 700
+tracking = 0.11
+color = "ink2"
+when = "{now.has_book}"
+
+[[item]]
+at = [254, 72, 472, 64]
+text = "{now.title}"
+font = "serif"
+size = 52
+weight = 700
+leading = 1.15
+shrink = true
+when = "{now.has_book}"
+
+[[item]]
+at = [254, 142, 472, 28]
+text = "{now.author}"
+size = 22
+color = "ink2"
+when = "{now.has_book}"
+
+[[item]]
+at = [254, 196, 472, 28]
+text = "{now.chapter}"
+size = 22
+lines = 1
+when = "{now.has_book}"
+
+[[item]]
+at = [254, 264, 472, 10]
+border = ["ink", 2]
+when = "{now.has_book}"
+
+[[item]]
+at = [254, 264, 472, 10]
+fill = "ink"
+value = "{now.pct}"
+when = "{now.has_book}"
+
+[[item]]
+at = [254, 284, 236, 22]
+text = "{now.pct_text}"
+size = 18
+color = "ink2"
+when = "{now.has_book}"
+
+[[item]]
+at = [490, 284, 236, 22]
+text = "{now.when}"
+size = 18
+color = "ink2"
+align = "right"
+when = "{now.has_book}"
+
+[[item]]
+at = [0, 342, 758, 2]
+fill = "ink"
+when = "{now.has_book}"
+
+# —— 最近的书：最多四本 ——
+[[item]]
+at = [32, 368, 400, 24]
+text = "最近的书"
+size = 18
+weight = 700
+tracking = 0.11
+color = "ink2"
+when = "{recent.r1_title}"
+
+[[item]]
+at = [32, 394, 694, 92]
+tap = "go:{recent.r1_go}"
+when = "{recent.r1_title}"
+[[item]]
+at = [32, 410, 520, 36]
+text = "{recent.r1_title}"
+font = "serif"
+size = 28
+weight = 500
+lines = 1
+[[item]]
+at = [32, 450, 520, 24]
+text = "{recent.r1_author}"
+size = 18
+color = "ink2"
+[[item]]
+at = [526, 427, 200, 26]
+text = "{recent.r1_note}"
+size = 20
+color = "ink2"
+align = "right"
+[[item]]
+at = [32, 485, 694, 1]
+fill = "line"
+when = "{recent.r2_title}"
+
+[[item]]
+at = [32, 486, 694, 92]
+tap = "go:{recent.r2_go}"
+when = "{recent.r2_title}"
+[[item]]
+at = [32, 502, 520, 36]
+text = "{recent.r2_title}"
+font = "serif"
+size = 28
+weight = 500
+lines = 1
+[[item]]
+at = [32, 542, 520, 24]
+text = "{recent.r2_author}"
+size = 18
+color = "ink2"
+[[item]]
+at = [526, 519, 200, 26]
+text = "{recent.r2_note}"
+size = 20
+color = "ink2"
+align = "right"
+[[item]]
+at = [32, 577, 694, 1]
+fill = "line"
+when = "{recent.r3_title}"
+
+[[item]]
+at = [32, 578, 694, 92]
+tap = "go:{recent.r3_go}"
+when = "{recent.r3_title}"
+[[item]]
+at = [32, 594, 520, 36]
+text = "{recent.r3_title}"
+font = "serif"
+size = 28
+weight = 500
+lines = 1
+[[item]]
+at = [32, 634, 520, 24]
+text = "{recent.r3_author}"
+size = 18
+color = "ink2"
+[[item]]
+at = [526, 611, 200, 26]
+text = "{recent.r3_note}"
+size = 20
+color = "ink2"
+align = "right"
+[[item]]
+at = [32, 669, 694, 1]
+fill = "line"
+when = "{recent.r4_title}"
+
+[[item]]
+at = [32, 670, 694, 92]
+tap = "go:{recent.r4_go}"
+when = "{recent.r4_title}"
+[[item]]
+at = [32, 686, 520, 36]
+text = "{recent.r4_title}"
+font = "serif"
+size = 28
+weight = 500
+lines = 1
+[[item]]
+at = [32, 726, 520, 24]
+text = "{recent.r4_author}"
+size = 18
+color = "ink2"
+[[item]]
+at = [526, 703, 200, 26]
+text = "{recent.r4_note}"
+size = 20
+color = "ink2"
+align = "right"
+
+# —— 登录了，还没有读过的书 ——
+[[item]]
+at = [64, 300, 630, 60]
+text = "从书架上挑一本书"
+font = "serif"
+size = 44
+weight = 700
+align = "center"
+when = "!{now.has_book}{now.signed_out}"
+
+# —— 底下一行：书架、app、设置 ——
+[[item]]
+at = [32, 864, 392, 72]
+border = ["ink", 2]
+tap = "go:weread/shelf"
+when = "{now.signed_in}"
+[[item]]
+at = [56, 864, 300, 72]
+text = "{now.shelf}"
+size = 24
+weight = 500
+valign = "middle"
+when = "{now.signed_in}"
+[[item]]
+at = [378, 888, 24, 24]
+icon = "forward"
+when = "{now.signed_in}"
+
+[[item]]
+at = [440, 864, 120, 72]
+border = ["ink", 2]
+tap = "go:sys/apps"
+[[item]]
+at = [440, 864, 120, 72]
+text = "app"
+size = 24
+weight = 500
+align = "center"
+valign = "middle"
+
+[[item]]
+at = [576, 864, 150, 72]
+border = ["ink", 2]
+tap = "go:sys/settings"
+[[item]]
+at = [598, 885, 30, 30]
+icon = "settings"
+[[item]]
+at = [640, 864, 80, 72]
+text = "设置"
+size = 24
+weight = 500
+valign = "middle"
+
+# —— 还没登录 ——
+[[item]]
+at = [64, 250, 630, 24]
+text = "微信读书"
+size = 18
+weight = 700
+tracking = 0.11
+color = "ink2"
+align = "center"
+when = "{now.signed_out}"
+[[item]]
+at = [40, 300, 678, 64]
+text = "登录以后，书架在这里"
+font = "serif"
+size = 48
+weight = 700
+align = "center"
+when = "{now.signed_out}"
+[[item]]
+at = [64, 392, 630, 36]
+text = "用手机上的微信扫一个码。"
+size = 22
+color = "ink2"
+align = "center"
+when = "{now.signed_out}"
+[[item]]
+at = [64, 428, 630, 36]
+text = "书架和读到哪里会跟过来。"
+size = 22
+color = "ink2"
+align = "center"
+when = "{now.signed_out}"
+[[item]]
+at = [169, 508, 420, 84]
+fill = "ink"
+tap = "go:weread/login"
+when = "{now.signed_out}"
+[[item]]
+at = [169, 508, 420, 84]
+text = "扫码登录"
+size = 28
+weight = 700
+color = "paper"
+align = "center"
+valign = "middle"
+when = "{now.signed_out}"

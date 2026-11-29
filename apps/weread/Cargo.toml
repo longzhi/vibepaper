@@ -3,7 +3,7 @@ name = "weread"
 version = "0.1.0"
 edition = "2021"
 publish = false
-description = "微信读书：扫码登录，看书架，一页一页读"
+description = "微信读书：扫码登录，看书架，读书"
 
 [lib]
 crate-type = ["cdylib", "rlib"]

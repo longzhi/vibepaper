@@ -32,6 +32,14 @@ VibePaper 是一台电子纸设备，系统是 QingOS。第一台硬件是 Kindl
   发布现在放在这台 Mac 上，经借网的代理给设备。做法和限制在 docs/ota.md。
 - 备份：整个 eMMC 在 `~/kindle-pw1/backup/`。波形文件、Wi‑Fi 固件在 `~/kindle-pw1/`，不进仓库。
 
+## 界面（2026-11-29 重做）
+
+界面照 qingos 的 ADR 0062（GUI 的概念）重做了，照的是 claude.ai 上的设计稿「VibePaper 的界面」（15 张屏）。
+- 做法和每一屏归谁，写在 docs/ui.md。先读它。
+- 代码合进了三个仓库的 main（2026-11-29）：qingos-sdk 的 PR 7、qingos 的 PR 246、这个仓库的 main。出镜像不用再带本地的 SDK。
+- 开发机上画图对设计稿：`product/shots.sh`。
+- 新的界面在 QEMU 和真机上验到哪一步，写在 docs/ui.md 的最后。
+
 ## 还没做、没验的
 
 1. **人的眼睛和手**：屏上的方向和清晰度、手指点屏，都只有 dragon 能验。会话只能看 QingOS 自己截的屏和中断计数。
@@ -51,4 +59,4 @@ VibePaper 是一台电子纸设备，系统是 QingOS。第一台硬件是 Kindl
 - docs/ota.md：在线升级怎么发、设备怎么装、现在的限制。
 - docs/weread.md：微信读书 app 怎么做的、怎么验。docs/weread-research.md 是接口的调研。
 - docs/reader.md：读书 app（读自己传进来的 EPUB、TXT）怎么做的、书怎么传、现在的限制。
-- apps/weread/：微信读书 app。apps/reader/：读书 app。crates/pagetext/：两个 app 共用的取段和分页。machine/：机型。product/：产品配置、出镜像和在 Mac 上跑的脚本。
+- apps/weread/：微信读书 app。apps/reader/：读书 app。crates/pagetext/：两个 app 共用的取段（分屏归系统的长文字控件）。machine/：机型。product/：产品配置、出镜像和在 Mac 上跑的脚本。

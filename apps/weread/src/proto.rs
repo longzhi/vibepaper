@@ -209,8 +209,8 @@ pub fn decode_shards(shards: &[&str]) -> Option<String> {
     decode_joined(&joined)
 }
 
-// 取正文里的段、分页：和读书 app 共用，在 crates/pagetext。
-pub use pagetext::{paginate, paragraphs};
+// 取正文里的段：和读书 app 共用，在 crates/pagetext。分屏归系统的长文字控件，这里不分。
+pub use pagetext::paragraphs;
 
 #[cfg(test)]
 /// 照解码反着做一遍，给测试用。
@@ -298,25 +298,6 @@ mod tests {
             paragraphs("第一行\r\n\u{3000}\u{3000}第二行\r\n\r\n"),
             ["第一行", "第二行"]
         );
-    }
-
-    #[test]
-    fn pages_keep_every_character() {
-        let paras: Vec<String> = vec!["短的一段。".into(), "长".repeat(500), "尾巴。".into()];
-        let pages = paginate(&paras, 20, 10);
-        assert!(pages.len() >= 3);
-        let all: String = pages
-            .iter()
-            .flat_map(|(_, ps)| ps.iter().map(String::as_str))
-            .collect();
-        assert_eq!(all, paras.concat());
-        // 每页开头的位置对得上前面的字数。
-        let mut seen = 0;
-        for (start, ps) in &pages {
-            assert_eq!(*start, seen);
-            seen += ps.iter().map(|p| p.chars().count()).sum::<usize>();
-        }
-        assert_eq!(paginate(&[], 20, 10).len(), 1);
     }
 }
 

@@ -5,22 +5,20 @@
 [[image.app]]
 path = "../apps/weread"
 
-# 读书：读自己传进来的书（EPUB、TXT）。预装，不是家上默认的那个。
+# 读书：读自己传进来的书（EPUB、TXT）。预装，不是默认的那个。从「设置 → app」进。
 [[image.app]]
 path = "../apps/reader"
 
-# 家的版面（qingos 的 docs/adr/0008）：钟、日期，下面两个按钮。微信读书在前，是默认的；读书在它下面。
-# 不写这一段的话，家用第一个带 [layout] 的 app 的版面，只有一个按钮，另一个 app 从家上进不去。
+# 家：照设计稿按坐标摆（qingos 的 ADR 0008、0014）。字从微信读书钉的两张卡里取。
 [screen.layout]
-slots = ["sys:clock", "sys:date-full", "weread:main", "reader:main"]
+name = "读书"
+slots = ["weread:now", "weread:recent"]
+coords = "home/home.toml"
 
-[screen.layout.grid]
-col = [
-  { slot = 1, look = "plain", scale = 2.0 },
-  { slot = 2, look = "plain" },
-  { slot = 3, look = "button", label = "微信读书", icon = "list" },
-  { slot = 4, look = "button", label = "读书", icon = "list" },
-]
+# 睡着时的那一幅：正在读的书。
+[screen.asleep]
+slots = ["weread:now"]
+coords = "home/asleep.toml"
 
 # 在线升级（qingos 的 docs/adr/0060）：设备取 <url>/<machine>/<channel>.json，比自己新就能装。
 # 认哪把公钥：product/update-keys/ 里的。私钥在仓库外（~/.config/qing/vibepaper-ota.key）。

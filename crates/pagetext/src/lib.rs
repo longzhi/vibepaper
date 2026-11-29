@@ -1,5 +1,6 @@
-//! 读书的 app 共用的两件事：从 XHTML 或纯文本里取出一段一段的正文，把一章分成页。
-//! 微信读书（apps/weread）和读书（apps/reader）都用。屏和字号归系统，app 量不了：一页放多少字是人调的两个数。
+//! 读书的 app 共用的一件事：从 XHTML 或纯文本里取出一段一段的正文。
+//! 微信读书（apps/weread）和读书（apps/reader）都用。
+//! 这里不分屏：一屏放多少字归系统的长文字控件（qingos 的 ADR 0062 第 16 条）。
 
 fn entity(name: &str) -> Option<char> {
     Some(match name {
@@ -102,74 +103,4 @@ pub fn paragraphs(body: &str) -> Vec<String> {
         })
         .filter(|l| !l.is_empty())
         .collect()
-}
-
-/// 一个字在屏上占几分宽：汉字 2，英文和数字 1。
-fn width(c: char) -> usize {
-    if (c as u32) < 0x2e80 {
-        1
-    } else {
-        2
-    }
-}
-
-/// 一段占几行。`cols` 是一行能放几个汉字。段首空两个字。
-fn lines_of(p: &str, cols: usize) -> usize {
-    let units: usize = p.chars().map(width).sum::<usize>() + 4;
-    units.div_ceil(cols * 2).max(1)
-}
-
-/// 把一章分成页。一页是几段；太长的段从中间切开。返回每页的段，和每页第一个字在这章里是第几个字。
-pub fn paginate(paras: &[String], cols: usize, rows: usize) -> Vec<(usize, Vec<String>)> {
-    let (cols, rows) = (cols.max(4), rows.max(2));
-    let mut pages: Vec<(usize, Vec<String>)> = Vec::new();
-    let mut cur: Vec<String> = Vec::new();
-    let (mut used, mut offset, mut start) = (0usize, 0usize, 0usize);
-    for p in paras {
-        let mut rest: &str = p;
-        loop {
-            let need = lines_of(rest, cols);
-            // 段之间空半行，这里按一段多算一行的一半：两段算一行。
-            let gap = if cur.is_empty() { 0 } else { 1 };
-            if used + need + gap <= rows {
-                used += need + gap;
-                offset += rest.chars().count();
-                cur.push(rest.to_string());
-                break;
-            }
-            let room = rows.saturating_sub(used + gap);
-            if room >= 2 {
-                // 这一页还放得下几行：切一截放这里。
-                let budget = room * cols * 2 - 4;
-                let mut units = 0;
-                let mut cut = rest.len();
-                for (i, c) in rest.char_indices() {
-                    units += width(c);
-                    if units > budget {
-                        cut = i;
-                        break;
-                    }
-                }
-                let (head, tail) = rest.split_at(cut);
-                if !head.is_empty() {
-                    offset += head.chars().count();
-                    cur.push(head.to_string());
-                }
-                rest = tail;
-            }
-            pages.push((start, std::mem::take(&mut cur)));
-            start = offset;
-            used = 0;
-            if rest.is_empty() {
-                break;
-            }
-        }
-    }
-    if !cur.is_empty() {
-        pages.push((start, cur));
-    }
-    if pages.is_empty() {
-        pages.push((0, vec![]));
-    }
-    pages
 }

@@ -1,17 +1,18 @@
-# 微信读书：扫码登录，看书架，一页一页读。走网页版的接口，只给自己的账号用（docs/weread.md）。
+# 微信读书：扫码登录，看书架，读书。走网页版的接口，只给自己的账号用（docs/weread.md）。
 [app]
 name        = "weread"
 title       = "微信读书"
 version     = "0.1.0"
-description = "微信读书：扫码登录，看书架，一页一页读，进度报回去"
+description = "微信读书：扫码登录，看书架，读书，进度报回去"
 command     = "bin/weread.cwasm"
 network     = true
 memory_mb   = 32
 pushes_per_hour = 20
 
-# 家上放一个大按钮，点了开微信读书的页。
+# 没有产品版面的家：放一个大按钮，点了进微信读书。按钮的内容是记号 `now` 的常驻卡。
+# 产品的版面从 `now` 和 `recent` 两张卡取字段，字段在 docs/weread.md。
 [layout]
-slots = ["sys:clock", "sys:date-full", "main"]
+slots = ["sys:clock", "sys:date-full", "now"]
 
 [layout.grid]
 col = [
