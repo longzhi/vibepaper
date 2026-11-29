@@ -229,6 +229,7 @@ product/run.sh            # 开窗口，连真的微信读书：用手机扫窗�
 - wasm 编得出来。
 
 没验过：
+- 登录（11-29 晚改的）：扫码登录以后调 `/web/login/session/init` 把 token 换成网页的 cookie，服务端设的 cookie 说了算。原来只是自己拼 cookie，续期总是回 -12013，过几个小时要重新扫码。改了以后续期能不能成，要登录一个半小时以后才看得到。
 - 新的写法在 QEMU 和 Kindle 上都没跑过。它要系统这一头的 ADR 0062 先做好。
 - 真账号下的事：书架的 `cover`、`finishReading`、`bookProgress[].progress` 这几个字段真的长什么样。
 - 往前翻到上一章时控件显示最后一屏。这要看系统的长文字控件。
