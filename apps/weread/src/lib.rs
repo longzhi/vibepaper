@@ -498,17 +498,15 @@ fn renew_body() -> Value {
     json!({ "rq": "%2Fweb%2Fbook%2Fread", "ql": false })
 }
 
-/// 续期的回复：续上了是 Ok(true)，没续上是 Ok(false)，登录彻底没了是 Err。
+/// 续期的回复：续上了是 Ok(true)，没续上是 Ok(false)。
+/// 续不了不等于登录没了。11-28 真机上：扫码登录拿到的登录，续期总是回 -12013，可是原来的 wr_skey 一个多小时后还管用。
+/// 所以这里不清登录。登录到底还在不在，看真的那次请求：它也说过期，才清。
 fn renew_result(st: &mut State, r: &Reply) -> Result<bool> {
     let v = r.json();
     if v["succ"].as_i64() == Some(1) {
         st.saved.skey_at = now();
         save(st);
         return Ok(true);
-    }
-    if v["errCode"].as_i64() == Some(-12013) || v["errCode"].as_i64() == Some(-2013) {
-        drop_session(st);
-        bail!(EXPIRED);
     }
     Ok(false)
 }
@@ -554,12 +552,15 @@ fn call(
         bail!(TOO_FAST);
     }
     if expired(&r) {
-        renew(st)?;
-        let r = send(st, method, path, body, referer)?;
-        if expired(&r) {
-            bail!(EXPIRED);
+        // 续得上就再来一次。续不上、或者再来一次还是过期：登录真的没了，清掉，让人重新扫码。
+        if renew(st).is_ok() {
+            let r = send(st, method, path, body, referer)?;
+            if !expired(&r) {
+                return Ok(r);
+            }
         }
-        return Ok(r);
+        drop_session(st);
+        bail!(EXPIRED);
     }
     Ok(r)
 }
@@ -662,7 +663,9 @@ fn on_http(st: &mut State, tag: &str, result: Result<Reply>) {
             Err(_) => false,
         };
         if !renewed && !p.early {
+            // 真的那次请求说过期了，续也续不上：登录没了。
             st.pending.remove(orig);
+            drop_session(st);
             return deliver(st, orig, Err(anyhow!(EXPIRED)));
         }
         p.renewed = renewed;
@@ -689,6 +692,10 @@ fn on_http(st: &mut State, tag: &str, result: Result<Reply>) {
     }
     if expired(&r) {
         if p.renewed || !fire_renew(st, tag) {
+            // 续过了还说过期：登录没了。
+            if p.renewed {
+                drop_session(st);
+            }
             return deliver(st, tag, Err(anyhow!(EXPIRED)));
         }
         st.pending.insert(tag.to_string(), p);
