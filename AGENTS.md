@@ -32,6 +32,18 @@ VibePaper 是一台电子纸设备，系统是 QingOS。第一台硬件是 Kindl
   发布现在放在这台 Mac 上，经借网的代理给设备。做法和限制在 docs/ota.md。
 - 备份：整个 eMMC 在 `~/kindle-pw1/backup/`。波形文件、Wi‑Fi 固件在 `~/kindle-pw1/`，不进仓库。
 
+## 界面（2026-11-29 重做）
+
+界面照 qingos 的 ADR 0061（GUI 的概念）重做了，照的是 claude.ai 上的设计稿「VibePaper 的界面」（15 张屏）。
+- 做法和每一屏归谁，写在 docs/ui.md。先读它。
+- 代码在三个仓库的本地分支上，**都没有推送**：
+  - qingos：`claude/gui-concepts-adr`（worktree 在 `../qingos/.claude/worktrees/gui-concepts-adr`）。
+  - qingos-sdk：`claude/gui-concepts`（`../qingos-sdk`，这次才克隆到本机）。
+  - 这个仓库：`claude/wechat-reading-app-architecture-7bc3c9`。
+- 三个分支要一起用。SDK 没有合进 main 以前，出镜像要带本地的 SDK，做法在 docs/ui.md 的「怎么出镜像」。
+- 开发机上画图对设计稿：`product/shots.sh`。
+- 真机上没有跑过新的界面。QEMU 里跑到哪一步写在 docs/ui.md 的最后。
+
 ## 还没做、没验的
 
 1. **人的眼睛和手**：屏上的方向和清晰度、手指点屏，都只有 dragon 能验。会话只能看 QingOS 自己截的屏和中断计数。
