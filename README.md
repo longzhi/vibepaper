@@ -31,7 +31,9 @@ VibePaper 让老的电子纸阅读器接着用。系统是 QingOS，内核是 Li
 4. [docs/boot.md](docs/boot.md)：出根文件系统，把 VibePaper 起到 Kindle 上。
 5. [docs/ota.md](docs/ota.md)：在线升级。
 
-内核、设备树、内核补丁和出镜像的工具在 QingOS 里。QingOS 还没有公开，所以现在不能只用这个仓库从源码出完整的镜像。
+内核的全部源码在 [kernel/](kernel/)：六个补丁、设备树、配置、出 `boot.img` 的脚本。波形文件和 Wi‑Fi 固件编在 `boot.img` 里，所以每台设备出自己的一份。
+
+根文件系统里的 QingOS 还没有公开，现在不能只用这个仓库从源码出它。
 
 两个 app 的说明：[docs/weread.md](docs/weread.md)、[docs/reader.md](docs/reader.md)。界面的说明：[docs/ui.md](docs/ui.md)。
 
@@ -44,7 +46,11 @@ VibePaper 让老的电子纸阅读器接着用。系统是 QingOS，内核是 Li
 ## 目录
 
 - `apps/weread/`、`apps/reader/`：两个 app。`crates/pagetext/`：共用的取段和分页。
-- `machine/`：机型。`product/`：产品配置、出镜像和在电脑上跑的脚本。
+- `kernel/`：内核补丁、设备树、引导。`machine/`：机型。`product/`：产品配置、出镜像和在电脑上跑的脚本。
 - `docs/`：文档。文档现在是中文的。
 
 开发的现状在 [AGENTS.md](AGENTS.md)。
+
+## 许可证
+
+MIT，见 [LICENSE](LICENSE)。`kernel/` 里对 Linux 内核的改动按 GPL-2.0。

@@ -31,7 +31,9 @@ Back up the whole eMMC before you change anything. Read the steps in this order:
 4. [docs/boot.md](docs/boot.md): build the root file system and start VibePaper on the Kindle.
 5. [docs/ota.md](docs/ota.md): over-the-air updates.
 
-The kernel, device tree, kernel patches and image build tools are in QingOS. QingOS is not public yet, so you cannot build a full image from this repository alone for now.
+All kernel sources are in [kernel/](kernel/): six patches, the device tree, the config and the script that builds `boot.img`. The waveform file and the Wi‑Fi firmware are built into `boot.img`, so each device needs its own.
+
+QingOS, which goes into the root file system, is not public yet. You cannot build it from this repository alone for now.
 
 App notes: [docs/weread.md](docs/weread.md), [docs/reader.md](docs/reader.md). UI notes: [docs/ui.md](docs/ui.md).
 
@@ -44,7 +46,11 @@ App notes: [docs/weread.md](docs/weread.md), [docs/reader.md](docs/reader.md). U
 ## Layout
 
 - `apps/weread/`, `apps/reader/`: the two apps. `crates/pagetext/`: shared text extraction and pagination.
-- `machine/`: the machine definition. `product/`: product configuration, image build scripts and host-side scripts.
+- `kernel/`: kernel patches, device tree, boot. `machine/`: the machine definition. `product/`: product configuration, image build scripts and host-side scripts.
 - `docs/`: documentation. The documents are in Chinese for now.
 
 Development status is in [AGENTS.md](AGENTS.md).
+
+## License
+
+MIT, see [LICENSE](LICENSE). The changes to the Linux kernel under `kernel/` are GPL-2.0.
