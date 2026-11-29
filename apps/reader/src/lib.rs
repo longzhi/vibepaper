@@ -1,12 +1,19 @@
 //! 读书：读自己传进来的书（EPUB、TXT）。书从控制台传（qingos 的 ADR 0061），不联网。
 //!
-//! 和微信读书（apps/weread）一样：界面是一页（ref 是 `main`），换内容就整页再交一次；正文一章一个文件，开一章时分页。
-//! 不一样的只有书从哪来：传进来的文件叫 `in-<文件名>`，收的时候拆成一章一个文件，原文件删掉。
+//! 界面照 qingos 的 ADR 0062 写，和微信读书（apps/weread）的做法一样：
+//! - 三页：`shelf`（书架）、`reader?book=<编号>`（读）、`toc?book=<编号>`（目录）。
+//! - 系统随时来要任何一个地址的页。app 只凭地址和存着的数据交，不记「现在显示的是哪一页」。
+//! - 页头、回、翻屏、「稍等」「再试」都是系统画的。清单和长文字自己处理放不下。
+//! - 人点的按钮只做两件事：去某一页，或调一个能力。
+//!
+//! 和微信读书不一样的只有书从哪来：传进来的文件叫 `in-<文件名>`，收的时候拆成一章一个文件，原文件删掉。
 //!
 //! 数据目录里的文件：
-//! - `state.json`：书架、每本书读到哪、排版。
+//! - `state.json`：书架、每本书读到哪。
 //! - `<书的编号>-toc`：这本书每一章的名字（JSON 数组）。
-//! - `<书的编号>-<四位数>`：一章的正文，一行一段。
+//! - `<书的编号>-<四位数>`：一章的正文，一行一段。四位数从 0000 数起。
+//!
+//! 章的编号是给人和 agent 看的：从 1 数起，第 3 章的编号是 `3`。
 
 mod epub;
 mod txt;
@@ -15,13 +22,16 @@ mod zip;
 use qapp::prelude::*;
 use std::sync::Mutex;
 
-const PAGE: &str = "main";
-const SHELF_ROWS: usize = 7;
-const TOC_ROWS: usize = 9;
 /// 控制台传来的文件的名字都以它开头。
 const INBOX: &str = "in-";
-/// 收书时一步最多解多少字节的正文。一步太久，屏上点了没反应。
+/// 收书时一步最多解多少字节的正文。系统等 app 的一次调用最多等 30 秒。
 const STEP_BYTES: usize = 200_000;
+
+// ───────────────────────── 存着的数据 ─────────────────────────
+
+fn is_zero(n: &usize) -> bool {
+    *n == 0
+}
 
 #[derive(Default, Clone, serde::Serialize, serde::Deserialize)]
 struct Book {
@@ -35,12 +45,23 @@ struct Book {
     /// 读到第几章（从 0 数）。
     #[serde(default)]
     at: usize,
-    /// 这一页第一个字在这章里是第几个字。按字数记，改了一页放几个字也找得回来。
+    /// 位置：这一章的第几段的第几个字。长文字的控件报什么，这里原样存什么。
     #[serde(default)]
+    para: u32,
+    #[serde(default)]
+    ch: u32,
+    /// 这本书读了百分之几。
+    #[serde(default)]
+    pct: u8,
+    /// 最后一次读的时间。0 是还没读过。
+    #[serde(default)]
+    when: i64,
+    /// 旧数据的位置：这一章的第几个字。读进来时换成段和字，以后不再写。
+    #[serde(default, skip_serializing_if = "is_zero")]
     offset: usize,
 }
 
-#[derive(Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Default, Clone, serde::Serialize, serde::Deserialize)]
 struct Saved {
     /// 最近读的、最近收的在前。
     #[serde(default)]
@@ -48,38 +69,9 @@ struct Saved {
     /// 在读哪一本：书的编号。
     #[serde(default)]
     reading: Option<String>,
-    /// 一行放几个汉字、一页放几行。屏和字号归系统，app 量不了，所以让人自己调。
-    #[serde(default = "default_cols")]
-    cols: usize,
-    #[serde(default = "default_rows")]
-    rows: usize,
-    /// 正在收哪个文件、试了几次。收到一半 app 死了（文件太大）的，第二次就不再试。
+    /// 正在收哪个文件、试了几次。收到一半 app 死了（文件太大）的，第三次不再试。
     #[serde(default)]
     importing: Option<(String, u8)>,
-}
-
-fn default_cols() -> usize {
-    17
-}
-fn default_rows() -> usize {
-    15
-}
-
-impl Default for Saved {
-    fn default() -> Self {
-        Saved { shelf: vec![], reading: None, cols: default_cols(), rows: default_rows(), importing: None }
-    }
-}
-
-#[derive(Clone, PartialEq)]
-enum View {
-    Shelf { page: usize },
-    Reader,
-    Toc { page: usize },
-    Format,
-    /// 问一句：真的删这本书吗。
-    Remove,
-    Error { text: String },
 }
 
 /// 正在收的一本书。
@@ -101,15 +93,7 @@ struct Job {
 
 struct State {
     saved: Saved,
-    view: View,
-    /// 在读的这本书每一章的名字。
-    toc: Vec<String>,
-    /// 现在这一章的段，和分好的页。
-    paras: Vec<String>,
-    pages: Vec<(usize, Vec<String>)>,
     job: Option<Job>,
-    /// 书架上面的一句话：收到了哪本、哪本读不了。
-    note: String,
 }
 
 static STATE: Mutex<Option<State>> = Mutex::new(None);
@@ -117,16 +101,57 @@ static STATE: Mutex<Option<State>> = Mutex::new(None);
 fn with<R>(f: impl FnOnce(&mut State) -> R) -> R {
     let mut g = STATE.lock().unwrap_or_else(|e| e.into_inner());
     let st = g.get_or_insert_with(|| {
-        let saved: Saved = host::data_read("state.json").and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
-        State { saved, view: View::Shelf { page: 0 }, toc: vec![], paras: vec![], pages: vec![], job: None, note: String::new() }
+        let mut saved: Saved = host::data_read("state.json").and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+        let moved = migrate(&mut saved);
+        let st = State { saved, job: None };
+        if moved {
+            save(&st);
+        }
+        st
     });
     f(st)
+}
+
+/// 旧数据的位置是「这一章的第几个字」，没有百分比和时间。把它换成段和字。回 true 是改了。
+/// 那一章的文件没了就落到这一章的开头。
+fn migrate(saved: &mut Saved) -> bool {
+    let reading = saved.reading.clone();
+    let mut moved = false;
+    for b in &mut saved.shelf {
+        let old = b.when == 0 && (b.offset > 0 || b.at > 0 || reading.as_deref() == Some(b.id.as_str()));
+        if !old {
+            continue;
+        }
+        b.at = b.at.min(b.chapters.saturating_sub(1));
+        let title = toc_of(&b.id).and_then(|t| t.get(b.at).cloned()).unwrap_or_default();
+        let raw = raw_paras(&b.id, b.at).unwrap_or_default();
+        // 旧的字数把开头的章名那一段也算在里面。现在章名不算正文。
+        let had_title = raw.len() > 1 && raw[0] == title.trim();
+        let (para, ch) = match locate(&raw, b.offset) {
+            (0, _) if had_title => (0, 0),
+            (p, c) if had_title => (p - 1, c),
+            at => at,
+        };
+        let paras = without_title(raw, &title);
+        let total: usize = paras.iter().map(|p| p.chars().count()).sum();
+        b.para = para;
+        b.ch = ch;
+        b.pct = percent(b.at, b.chapters, chars_before(&paras, para, ch), total);
+        b.offset = 0;
+        b.when = 1;
+        moved = true;
+    }
+    moved
 }
 
 fn save(st: &State) {
     if let Ok(b) = serde_json::to_vec(&st.saved) {
         let _ = host::data_write("state.json", &b);
     }
+}
+
+fn now() -> i64 {
+    host::now().0
 }
 
 fn chapter_key(id: &str, n: usize) -> String {
@@ -137,14 +162,93 @@ fn toc_key(id: &str) -> String {
     format!("{id}-toc")
 }
 
-fn current(st: &State) -> Option<&Book> {
-    let id = st.saved.reading.as_ref()?;
-    st.saved.shelf.iter().find(|b| &b.id == id)
+fn reader_addr(id: &str) -> String {
+    Address::new("reader").with("book", id).tail()
 }
 
-fn current_mut(st: &mut State) -> Option<&mut Book> {
-    let id = st.saved.reading.clone()?;
-    st.saved.shelf.iter_mut().find(|b| b.id == id)
+fn toc_addr(id: &str) -> String {
+    Address::new("toc").with("book", id).tail()
+}
+
+/// 章的编号：从 1 数起。
+fn number(at: usize) -> String {
+    (at + 1).to_string()
+}
+
+fn book_of(st: &State, id: &str) -> Option<Book> {
+    st.saved.shelf.iter().find(|b| b.id == id).cloned()
+}
+
+/// 一本书每一章的名字。
+fn toc_of(id: &str) -> Option<Vec<String>> {
+    let b = host::data_read(&toc_key(id))?;
+    serde_json::from_slice(&b).ok()
+}
+
+/// 存着的一章，分成段。
+fn raw_paras(id: &str, at: usize) -> Option<Vec<String>> {
+    let b = host::data_read(&chapter_key(id, at))?;
+    Some(String::from_utf8_lossy(&b).lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect())
+}
+
+/// 开头和章名一样的那一段不要：章名由长文字的控件画。
+fn without_title(mut paras: Vec<String>, title: &str) -> Vec<String> {
+    if paras.len() > 1 && paras[0] == title.trim() {
+        paras.remove(0);
+    }
+    paras
+}
+
+/// 一章的正文：全部的段。
+fn chapter_paras(id: &str, at: usize, title: &str) -> Option<Vec<String>> {
+    Some(without_title(raw_paras(id, at)?, title))
+}
+
+/// 一个位置前面有几个字。
+fn chars_before(paras: &[String], para: u32, ch: u32) -> usize {
+    let p = para as usize;
+    let whole: usize = paras.iter().take(p).map(|s| s.chars().count()).sum();
+    whole + paras.get(p).map_or(0, |s| (ch as usize).min(s.chars().count()))
+}
+
+/// 「这一章的第几个字」换成「第几段的第几个字」。超出了就是最后一段的开头。
+fn locate(paras: &[String], offset: usize) -> (u32, u32) {
+    let mut left = offset;
+    for (i, p) in paras.iter().enumerate() {
+        let n = p.chars().count();
+        if left < n {
+            return (i as u32, left as u32);
+        }
+        left -= n;
+    }
+    (paras.len().saturating_sub(1) as u32, 0)
+}
+
+/// 这本书读了百分之几：现在是第 `at` 章（共 `n` 章），这一章读了 `done` 个字（共 `total` 个）。
+fn percent(at: usize, n: usize, done: usize, total: usize) -> u8 {
+    let frac = if total == 0 { 0.0 } else { done as f64 / total as f64 };
+    (((at as f64 + frac) / n.max(1) as f64) * 100.0).floor().clamp(0.0, 100.0) as u8
+}
+
+/// 人说的一本书：书的编号、书名，或者书名里的几个字。
+fn find_book(st: &State, want: &str) -> Option<Book> {
+    let want = want.trim().trim_matches(['《', '》']);
+    let shelf = &st.saved.shelf;
+    shelf
+        .iter()
+        .find(|b| b.id == want)
+        .or_else(|| shelf.iter().find(|b| b.title == want))
+        .or_else(|| shelf.iter().find(|b| !want.is_empty() && b.title.contains(want)))
+        .cloned()
+}
+
+/// 人说的一章：章的编号、章名，或者章名里的几个字。回的是从 0 数的第几章。
+fn find_chapter(toc: &[String], want: &str) -> Option<usize> {
+    let want = want.trim();
+    if let Ok(k) = want.parse::<usize>() {
+        return (1..=toc.len()).contains(&k).then(|| k - 1);
+    }
+    toc.iter().position(|t| t == want).or_else(|| toc.iter().position(|t| !want.is_empty() && t.contains(want)))
 }
 
 // ───────────────────────── 收书 ─────────────────────────
@@ -163,6 +267,18 @@ fn stem(file: &str) -> String {
     let name = file.strip_prefix(INBOX).unwrap_or(file);
     let name = name.rsplit_once('.').map(|(a, _)| a).unwrap_or(name);
     name.trim().trim_matches(['《', '》']).to_string()
+}
+
+/// 告诉人收到了一本书。
+fn card_received(title: &str, chapters: usize) -> Card {
+    let text = format!("《{title}》收到了，一共 {chapters} 章。它在读书的书架上。");
+    Card::text(text.clone(), text).with_title("读书")
+}
+
+/// 告诉人一个文件收不了。
+fn card_refused(title: &str, why: &str) -> Card {
+    let text = format!("《{title}》读不了：{why}。传来的文件已经删除。");
+    Card::text(text.clone(), text).with_title("读书")
 }
 
 /// 看看有没有传来的文件，有就开始收。一次收一本。
@@ -186,6 +302,8 @@ fn scan_inbox(st: &mut State) {
             Ok(job) => {
                 st.job = Some(job);
                 host::after(0, "import");
+                // 书架的页的状态变成在等。
+                qapp::changed("shelf");
             }
             Err(e) => give_up(st, &file, e),
         }
@@ -193,7 +311,7 @@ fn scan_inbox(st: &mut State) {
 }
 
 fn start(file: &str) -> Result<Job> {
-    let bytes = host::data_read(file).ok_or_else(|| anyhow!("读不出来"))?;
+    let bytes = host::data_read(file).ok_or_else(|| anyhow!("文件读不出来"))?;
     let name = file.strip_prefix(INBOX).unwrap_or(file);
     let ext = name.rsplit_once('.').map(|(_, e)| e.to_lowercase()).unwrap_or_default();
     let mut job = Job { file: file.to_string(), id: book_id(name), title: stem(file), author: String::new(), epub: None, txt: None, open: None, titles: vec![] };
@@ -314,106 +432,106 @@ fn import_tick(st: &mut State) {
     }
 }
 
-/// 一本收完了：上书架，删掉传来的原文件。
+/// 一本收完了：上书架，删掉传来的原文件，推一张卡告诉人。
 fn finish(st: &mut State, job: Job) {
+    let n = job.titles.len();
     let _ = host::data_write(&toc_key(&job.id), &serde_json::to_vec(&job.titles).unwrap_or_default());
     let old = st.saved.shelf.iter().position(|b| b.id == job.id).map(|i| st.saved.shelf.remove(i));
-    // 同一个文件再传一次：旧的那份多出来的章删掉，读到哪照旧（章数变了就从头）。
-    let (mut at, mut offset) = (0, 0);
+    // 同一个文件再传一次：旧的那份多出来的章删掉。章数没变，读到哪照旧；变了就从头。
+    let mut book = Book::default();
+    let replaced = old.is_some();
     if let Some(old) = old {
-        for n in job.titles.len()..old.chapters {
-            let _ = host::data_delete(&chapter_key(&job.id, n));
+        for k in n..old.chapters {
+            let _ = host::data_delete(&chapter_key(&job.id, k));
         }
-        if old.chapters == job.titles.len() {
-            (at, offset) = (old.at, old.offset);
+        if old.chapters == n {
+            book = old;
         }
     }
-    st.note = format!("收到《{}》，{} 章。", job.title, job.titles.len());
-    host::log(&format!("收了《{}》：{} 章", job.title, job.titles.len()));
-    if st.saved.reading.as_deref() == Some(&job.id) {
-        // 正读着的这本换了：分好的页不算数了。
-        st.toc = job.titles.clone();
-        st.pages.clear();
-    }
-    st.saved.shelf.insert(0, Book { id: job.id, title: job.title, author: job.author, chapters: job.titles.len(), at, offset });
+    host::log(&format!("收了《{}》：{n} 章", job.title));
+    host::push(card_received(&job.title, n));
+    book.id = job.id.clone();
+    book.title = job.title;
+    book.author = job.author;
+    book.chapters = n;
+    st.saved.shelf.insert(0, book);
     let _ = host::data_delete(&job.file);
     st.saved.importing = None;
     save(st);
+    qapp::changed("shelf");
+    if replaced {
+        // 这本书以前就在书架上：它的两页的内容换了。
+        qapp::changed(&reader_addr(&job.id));
+        qapp::changed(&toc_addr(&job.id));
+    }
 }
 
-/// 这个文件收不了：删掉它，在书架上说一句为什么。
+/// 这个文件收不了：删掉它，推一张卡告诉人为什么。
 fn give_up(st: &mut State, file: &str, why: anyhow::Error) {
     host::log(&format!("{file} 收不了：{why:#}"));
     let _ = host::data_delete(file);
     st.saved.importing = None;
     save(st);
-    st.note = format!("《{}》读不了：{why}。传来的文件已经删掉了。", stem(file));
+    host::push(card_refused(&stem(file), &why.to_string()));
+    qapp::changed("shelf");
 }
 
-// ───────────────────────── 读 ─────────────────────────
+// ───────────────────────── 位置 ─────────────────────────
 
-/// 打开在读的这本书的现在这一章。
-fn load_chapter(st: &mut State) -> Result<()> {
-    let Some(book) = current(st).cloned() else { bail!("还没选书") };
-    let bytes = host::data_read(&chapter_key(&book.id, book.at)).ok_or_else(|| anyhow!("《{}》的这一章不见了。把这本书再传一次", book.title))?;
-    st.paras = String::from_utf8_lossy(&bytes).lines().map(str::to_string).collect();
-    st.pages = pagetext::paginate(&st.paras, st.saved.cols, st.saved.rows);
-    Ok(())
-}
-
-fn page_index(st: &State) -> usize {
-    let off = current(st).map(|b| b.offset).unwrap_or(0);
-    st.pages.iter().rposition(|(start, _)| *start <= off).unwrap_or(0)
-}
-
-fn open_book(st: &mut State, id: &str) -> Result<()> {
-    let i = st.saved.shelf.iter().position(|b| b.id == id).ok_or_else(|| anyhow!("书架上没有这本书"))?;
-    // 刚打开的排到最前面。
-    let book = st.saved.shelf.remove(i);
-    st.saved.shelf.insert(0, book);
-    st.saved.reading = Some(id.to_string());
-    st.toc = host::data_read(&toc_key(id)).and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
-    if let Some(b) = current_mut(st) {
-        b.at = b.at.min(b.chapters.saturating_sub(1));
+/// 换到第 `i` 章（从 0 数）。位置回到开头。
+/// `back` 是从后一章往前翻过来的：位置存成「段落数，0」。系统看到位置超出，就显示最后一屏，再把真的位置报回来。
+fn set_chapter(b: &mut Book, i: usize, back: bool, toc: &[String]) {
+    b.at = i;
+    b.ch = 0;
+    b.para = 0;
+    if back {
+        let title = toc.get(i).map(String::as_str).unwrap_or("");
+        b.para = chapter_paras(&b.id, i, title).map_or(0, |p| p.len() as u32);
+    } else {
+        b.pct = percent(i, b.chapters, 0, 1);
     }
-    load_chapter(st)?;
-    save(st);
-    Ok(())
+    b.when = now().max(1);
 }
 
-/// 翻一页。到了章的头尾就换章。
-fn turn(st: &mut State, forward: bool) -> Result<()> {
-    if st.pages.is_empty() {
-        load_chapter(st)?;
+/// 长文字的控件报的位置：这一屏从哪里开始（`at`），到哪里结束（`end`）。
+fn on_position(st: &mut State, page: &str, name: &str, at: (u32, u32), end: (u32, u32)) {
+    let a = Address::local(page);
+    if a.page != "reader" {
+        return;
     }
-    let i = page_index(st);
-    let pages: Vec<usize> = st.pages.iter().map(|p| p.0).collect();
-    let Some(b) = current_mut(st) else { bail!("还没选书") };
-    if forward {
-        if i + 1 < pages.len() {
-            b.offset = pages[i + 1];
-        } else if b.at + 1 < b.chapters {
-            b.at += 1;
-            b.offset = 0;
-            load_chapter(st)?;
-        }
-    } else if i > 0 {
-        b.offset = pages[i - 1];
-    } else if b.at > 0 {
-        b.at -= 1;
-        b.offset = 0;
-        load_chapter(st)?;
-        // 往回翻到上一章：停在它的最后一页。
-        let last = st.pages.last().map(|p| p.0).unwrap_or(0);
-        if let Some(b) = current_mut(st) {
-            b.offset = last;
-        }
+    let Some(id) = a.get("book").map(str::to_string) else { return };
+    let Some(i) = st.saved.shelf.iter().position(|b| b.id == id) else { return };
+    let b = &mut st.saved.shelf[i];
+    // 报的不是现在这一章：是换章以前的那一屏晚到了，不要。
+    if name != number(b.at) {
+        return;
+    }
+    let title = toc_of(&id).and_then(|t| t.get(b.at).cloned()).unwrap_or_default();
+    let paras = chapter_paras(&id, b.at, &title).unwrap_or_default();
+    let total: usize = paras.iter().map(|p| p.chars().count()).sum();
+    // 进度算到这一屏的末尾：屏上的字人都看到了。
+    let pct = percent(b.at, b.chapters, chars_before(&paras, end.0, end.1), total);
+    let moved = pct != b.pct;
+    // 控件报什么就存什么：交页时原样写回去，控件就不重画。
+    b.para = at.0;
+    b.ch = at.1;
+    b.pct = pct;
+    b.when = now().max(1);
+    if st.saved.reading.as_deref() != Some(id.as_str()) {
+        // 换了一本读：它排到书架最前面，标成在读。
+        let book = st.saved.shelf.remove(i);
+        st.saved.shelf.insert(0, book);
+        st.saved.reading = Some(id.clone());
+        qapp::changed("shelf");
     }
     save(st);
-    Ok(())
+    // 页脚的百分比变了才说。电子纸刷一次很慢。
+    if moved {
+        qapp::changed(page);
+    }
 }
 
-/// 把一本书从设备上删掉：每一章、目录、书架上的那一行。
+/// 把一本书从设备上删掉：每一章、目录、书架上的那一条、读到哪。
 fn remove_book(st: &mut State, id: &str) {
     let Some(i) = st.saved.shelf.iter().position(|b| b.id == id) else { return };
     let book = st.saved.shelf.remove(i);
@@ -423,337 +541,179 @@ fn remove_book(st: &mut State, id: &str) {
     let _ = host::data_delete(&toc_key(id));
     if st.saved.reading.as_deref() == Some(id) {
         st.saved.reading = None;
-        st.toc.clear();
-        st.paras.clear();
-        st.pages.clear();
     }
-    st.note = format!("《{}》删掉了。", book.title);
+    host::log(&format!("删了《{}》", book.title));
     save(st);
 }
 
 // ───────────────────────── 页 ─────────────────────────
 
-fn pager(page: usize, total: usize, prev: &str, next: &str) -> Node {
-    let mut row = Vec::new();
-    if page > 0 {
-        row.push(Node::button("上一页", prev));
+/// 书架上一本书靠右的那几个字。
+fn shelf_note(st: &State, b: &Book) -> String {
+    if b.pct >= 100 {
+        "读完了".into()
+    } else if st.saved.reading.as_deref() == Some(b.id.as_str()) {
+        format!("在读 · {}%", b.pct)
+    } else if b.when == 0 {
+        "还没读".into()
+    } else {
+        format!("读了 {}%", b.pct)
     }
-    if page + 1 < total {
-        row.push(Node::button("下一页", next).primary());
-    }
-    Node::row(row)
 }
 
-/// 第 i 页的第一段是不是接着上一页的半段。
-fn starts_mid_paragraph(st: &State, i: usize) -> bool {
-    let start = st.pages[i].0;
-    let mut seen = 0;
-    for p in &st.paras {
-        if seen == start {
-            return false;
-        }
-        seen += p.chars().count();
-        if seen > start {
-            return true;
-        }
-    }
-    false
-}
+const HOW_TO_ADD: &str = "书架上还没有书。在电脑或手机的浏览器里打开这台设备的控制台，在 app 那一栏找到「读书」，点「传文件」，选 EPUB 或 TXT 的书。";
 
-fn render(st: &State) -> Page {
-    let (title, tree, spoken) = match &st.view {
-        View::Shelf { page } => {
-            let total = st.saved.shelf.len().div_ceil(SHELF_ROWS).max(1);
-            let page = (*page).min(total - 1);
-            let rows: Vec<Node> = st
-                .saved
-                .shelf
-                .iter()
-                .skip(page * SHELF_ROWS)
-                .take(SHELF_ROWS)
-                .map(|b| {
-                    let mut n = Node::item(b.title.clone()).key(format!("book:{}", b.id));
-                    if !b.author.is_empty() {
-                        // 作者名字长了会把书名挤出这一行：只留前八个字。
-                        let a: String = b.author.chars().take(8).collect();
-                        n = n.secondary(if a.len() < b.author.len() { format!("{a}…") } else { a });
-                    }
-                    if st.saved.reading.as_deref() == Some(&b.id) {
-                        n = n.badge("在读");
-                    }
-                    n
-                })
-                .collect();
-            let mut col = vec![Node::text("书架").size(Size::Large).bold()];
-            if let Some(job) = &st.job {
-                let progress = match (&job.epub, &job.txt) {
-                    (Some((_, next, total)), _) => format!("在收《{}》：{} / {}", job.title, next, total),
-                    (_, Some((bytes, feed))) => format!("在收《{}》：{}%", job.title, feed.at * 100 / bytes.len().max(1)),
-                    _ => format!("在收《{}》…", job.title),
-                };
-                col.push(Node::text(progress).tone(Tone::Accent));
-            } else if !st.note.is_empty() {
-                col.push(Node::text(st.note.clone()).tone(Tone::Accent));
+fn shelf_page(st: &State) -> Page {
+    let entries: Vec<Entry> = st
+        .saved
+        .shelf
+        .iter()
+        .map(|b| {
+            let mut e = Entry::new(b.title.clone())
+                .note(shelf_note(st, b))
+                .mark(st.saved.reading.as_deref() == Some(b.id.as_str()))
+                .go(reader_addr(&b.id));
+            if !b.author.is_empty() {
+                e = e.sub(b.author.clone());
             }
-            if rows.is_empty() {
-                col.push(Node::text("书架是空的。").tone(Tone::Soft));
-                col.push(
-                    Node::text("书从控制台传：在电脑或手机的浏览器里打开这台设备的控制台，在 app 那一栏找到「读书」，点「传文件」，选 EPUB 或 TXT。传完书就在这里。")
-                        .tone(Tone::Soft),
-                );
-            } else {
-                col.push(Node::group(None, rows));
-            }
-            col.push(Node::fill());
-            col.push(
-                Node::text(format!("第 {} 页，共 {} 页 · {} 本 · 书从控制台的「传文件」来", page + 1, total, st.saved.shelf.len()))
-                    .size(Size::Small)
-                    .tone(Tone::Faint),
-            );
-            col.push(pager(page, total, "shelf_prev", "shelf_next"));
-            ("书架", Node::col(col), format!("书架上有 {} 本书。", st.saved.shelf.len()))
-        }
-        View::Reader => {
-            let b = current(st).cloned().unwrap_or_default();
-            let ch = st.toc.get(b.at).cloned().unwrap_or_default();
-            let i = page_index(st);
-            let paras = st.pages.get(i).map(|p| p.1.clone()).unwrap_or_default();
-            let mut col = vec![Node::row(vec![
-                Node::text(ch).size(Size::Small).tone(Tone::Faint),
-                Node::fill(),
-                Node::choice(&[("书架", "shelf"), ("目录", "toc"), ("排版", "format"), ("删这本", "remove")], ""),
-            ])];
-            // 一段的开头空两个字。接着上一页的那半段不空。
-            let continued = i > 0 && st.pages.get(i).is_some_and(|p| p.0 > 0) && starts_mid_paragraph(st, i);
-            for (n, p) in paras.iter().enumerate() {
-                let text = if n == 0 && continued { p.clone() } else { format!("\u{3000}\u{3000}{p}") };
-                col.push(Node::text(text).size(Size::Large));
-            }
-            col.push(Node::fill());
-            col.push(
-                Node::text(format!("{} · 第 {} 章，共 {} 章 · 这章第 {} 页，共 {} 页", b.title, b.at + 1, b.chapters, i + 1, st.pages.len().max(1)))
-                    .size(Size::Small)
-                    .tone(Tone::Faint),
-            );
-            let mut row = Vec::new();
-            if i > 0 || b.at > 0 {
-                row.push(Node::button("上一页", "prev"));
-            }
-            if i + 1 < st.pages.len() || b.at + 1 < b.chapters {
-                row.push(Node::button("下一页", "next").primary());
-            }
-            col.push(Node::row(row));
-            ("阅读", Node::col(col).gap(Gap::Small), paras.join(""))
-        }
-        View::Toc { page } => {
-            let b = current(st).cloned().unwrap_or_default();
-            let total = st.toc.len().div_ceil(TOC_ROWS).max(1);
-            let page = (*page).min(total - 1);
-            let rows: Vec<Node> = st
-                .toc
-                .iter()
-                .enumerate()
-                .skip(page * TOC_ROWS)
-                .take(TOC_ROWS)
-                .map(|(i, c)| {
-                    let n = Node::item(c.clone()).key(format!("ch:{i}"));
-                    if i == b.at {
-                        n.badge("在读")
-                    } else {
-                        n
-                    }
-                })
-                .collect();
-            (
-                "目录",
-                Node::col(vec![
-                    Node::row(vec![Node::text(b.title.clone()).size(Size::Large).bold(), Node::fill(), Node::choice(&[("回去读", "back")], "")]),
-                    Node::group(None, rows),
-                    Node::fill(),
-                    Node::text(format!("第 {} 页，共 {} 页 · {} 章", page + 1, total, st.toc.len())).size(Size::Small).tone(Tone::Faint),
-                    pager(page, total, "toc_prev", "toc_next"),
-                ]),
-                format!("{}的目录，一共 {} 章。", b.title, st.toc.len()),
-            )
-        }
-        View::Format => (
-            "排版",
-            Node::col(vec![
-                Node::row(vec![Node::text("排版").size(Size::Large).bold(), Node::fill(), Node::choice(&[("回去读", "back")], "")]),
-                Node::text("字的大小归系统。这里调一页放多少字。一页没放满，就加；字被切掉了，就减。").tone(Tone::Soft),
-                Node::text(format!("一行 {} 个字", st.saved.cols)).size(Size::Large),
-                Node::row(vec![Node::button("少一个", "cols-"), Node::button("多一个", "cols+")]),
-                Node::text(format!("一页 {} 行", st.saved.rows)).size(Size::Large),
-                Node::row(vec![Node::button("少一行", "rows-"), Node::button("多一行", "rows+")]),
-                Node::fill(),
-            ]),
-            format!("一行 {} 个字，一页 {} 行。", st.saved.cols, st.saved.rows),
-        ),
-        View::Remove => {
-            let b = current(st).cloned().unwrap_or_default();
-            (
-                "删书",
-                Node::col(vec![
-                    Node::text(format!("删掉《{}》？", b.title)).size(Size::Title).bold(),
-                    Node::text("书和读到哪都从这台设备上删掉。想再读，要再传一次。").tone(Tone::Soft),
-                    Node::fill(),
-                    Node::row(vec![Node::button("不删", "back").primary(), Node::button("删掉", "remove_yes")]),
-                ]),
-                format!("要删掉{}吗？", b.title),
-            )
-        }
-        View::Error { text } => (
-            "出错了",
-            Node::col(vec![
-                Node::text("没做成").size(Size::Title).bold(),
-                Node::text(text.clone()).tone(Tone::Soft),
-                Node::fill(),
-                Node::row(vec![Node::button("回书架", "shelf").primary()]),
-            ]),
-            text.clone(),
-        ),
+            e
+        })
+        .collect();
+    let n = entries.len();
+    let spoken = match st.saved.shelf.first() {
+        Some(b) => format!("书架上有 {n} 本书。第一本是《{}》。", b.title),
+        None => "书架上还没有书。在控制台里给读书传 EPUB 或 TXT 的书。".to_string(),
     };
-    Page::new(PAGE, title, tree).with_spoken(spoken)
-}
-
-fn show(st: &State) {
-    host::page(render(st));
-}
-
-fn fail(st: &mut State, e: anyhow::Error) {
-    st.view = View::Error { text: e.to_string() };
-}
-
-fn on_action(st: &mut State, key: &str, item: Option<&str>) {
-    let r: Result<()> = (|| {
-        match (key, item) {
-            ("shelf", _) => st.view = View::Shelf { page: 0 },
-            ("shelf_prev" | "shelf_next", _) => {
-                if let View::Shelf { page } = &mut st.view {
-                    *page = if key == "shelf_next" { *page + 1 } else { page.saturating_sub(1) };
-                }
-            }
-            ("toc", _) => {
-                let at = current(st).map(|b| b.at).unwrap_or(0);
-                st.view = View::Toc { page: at / TOC_ROWS };
-            }
-            ("toc_prev" | "toc_next", _) => {
-                if let View::Toc { page } = &mut st.view {
-                    *page = if key == "toc_next" { *page + 1 } else { page.saturating_sub(1) };
-                }
-            }
-            ("format", _) => st.view = View::Format,
-            ("remove", _) => st.view = View::Remove,
-            ("remove_yes", _) => {
-                if let Some(id) = st.saved.reading.clone() {
-                    remove_book(st, &id);
-                }
-                st.view = View::Shelf { page: 0 };
-            }
-            ("back", _) => {
-                if st.pages.is_empty() {
-                    load_chapter(st)?;
-                }
-                st.view = View::Reader;
-            }
-            ("cols-" | "cols+" | "rows-" | "rows+", _) => {
-                match key {
-                    "cols-" => st.saved.cols = st.saved.cols.saturating_sub(1).max(6),
-                    "cols+" => st.saved.cols = (st.saved.cols + 1).min(60),
-                    "rows-" => st.saved.rows = st.saved.rows.saturating_sub(1).max(3),
-                    _ => st.saved.rows = (st.saved.rows + 1).min(60),
-                }
-                save(st);
-                st.pages.clear();
-            }
-            ("next", _) => turn(st, true)?,
-            ("prev", _) => turn(st, false)?,
-            ("item", Some(k)) => {
-                if let Some(id) = k.strip_prefix("book:") {
-                    st.note.clear();
-                    open_book(st, id)?;
-                    st.view = View::Reader;
-                } else if let Some(i) = k.strip_prefix("ch:").and_then(|i| i.parse::<usize>().ok()) {
-                    if let Some(b) = current_mut(st) {
-                        b.at = i.min(b.chapters.saturating_sub(1));
-                        b.offset = 0;
-                    }
-                    load_chapter(st)?;
-                    save(st);
-                    st.view = View::Reader;
-                }
-            }
-            _ => {}
-        }
-        Ok(())
-    })();
-    if let Err(e) = r {
-        fail(st, e);
+    let page = Page::new("", "书架", Node::list(entries).empty(HOW_TO_ADD).unit("本")).with_spoken(spoken);
+    // 正在收一本书：页的状态是在等。书架上已有的书照常能点。
+    match &st.job {
+        Some(job) => page.with_state(PageState::Waiting { text: format!("在收《{}》。", job.title) }),
+        None => page,
     }
-    show(st);
 }
+
+/// 阅读页：这本书现在这一章全部的段，交给长文字的控件。书解不开、文件没了：页的状态是出错。
+fn reader_page(st: &State, a: &Address) -> Page {
+    let id = a.get("book").unwrap_or("").to_string();
+    let Some(mut b) = book_of(st, &id) else {
+        return Page::failed("读书", "没有这本书\n书架上没有这本书。回书架看一下。").with_parent("shelf");
+    };
+    let again = "在控制台里把这本书再传一次。";
+    let Some(toc) = toc_of(&id).filter(|t| !t.is_empty()) else {
+        return Page::failed(&b.title, format!("这本书打不开\n《{}》的目录不见了。{again}", b.title)).with_parent("shelf");
+    };
+    b.at = b.at.min(toc.len() - 1);
+    let Some(paras) = chapter_paras(&id, b.at, &toc[b.at]) else {
+        let text = format!("这本书打不开\n《{}》的「{}」这一章不见了。{again}", b.title, toc[b.at]);
+        return Page::failed(&b.title, text).with_parent("shelf");
+    };
+    let n = toc.len();
+    let title = toc[b.at].clone();
+    let turn = |to: &str| Do::call("reader.chapter", json!({ "book": id, "to": to }));
+    let text = Node::long_text(number(b.at), paras, b.para, b.ch)
+        .titled(title.clone())
+        .edges((b.at > 0).then(|| turn("prev")), (b.at + 1 < n).then(|| turn("next")));
+    let foot = Node::row(vec![
+        Node::text(title.clone()).size(Size::Small).tone(Tone::Soft),
+        Node::fill(),
+        Node::text(format!("{}%", b.pct)).size(Size::Small).tone(Tone::Soft),
+    ]);
+    Page::new("", &b.title, Node::col(vec![text, foot]).gap(Gap::None))
+        .with_parent("shelf")
+        .bare()
+        .hand(vec![
+            Node::link("目录", toc_addr(&id)),
+            Node::progress(b.pct as f32 / 100.0).label(format!("第 {} 章，共 {n} 章", b.at + 1)),
+            Node::action("删除这本书", "reader.delete", json!({ "book": id })),
+        ])
+        .with_spoken(format!("《{}》，{}，读了 {}%。", b.title, title, b.pct))
+}
+
+fn toc_page(st: &State, a: &Address) -> Page {
+    let id = a.get("book").unwrap_or("").to_string();
+    let Some(b) = book_of(st, &id) else {
+        return Page::failed("目录", "没有这本书\n书架上没有这本书。回书架看一下。").with_parent("shelf");
+    };
+    let toc = toc_of(&id).unwrap_or_default();
+    let n = toc.len();
+    let entries: Vec<Entry> = toc
+        .iter()
+        .enumerate()
+        .map(|(i, t)| {
+            let e = Entry::new(t.clone()).mark(i == b.at).call("reader.chapter", json!({ "book": id, "to": number(i) }));
+            if i == b.at {
+                e.note("在读")
+            } else {
+                e
+            }
+        })
+        .collect();
+    let about = if b.author.is_empty() { format!("{n} 章") } else { format!("{} · {n} 章", b.author) };
+    Page::new(
+        "",
+        "目录",
+        Node::col(vec![
+            Node::row(vec![
+                Node::text(b.title.clone()).size(Size::Large).bold(),
+                Node::fill(),
+                Node::text(about).size(Size::Small).tone(Tone::Soft),
+            ]),
+            Node::list(entries).empty("这本书的目录不见了。在控制台里把这本书再传一次。").unit("章"),
+        ]),
+    )
+    .with_parent(reader_addr(&id))
+    .with_spoken(format!("《{}》的目录，一共 {n} 章。", b.title))
+}
+
+// ───────────────────────── 事件 ─────────────────────────
 
 /// 系统转来的事。用原始的 JSON：传来文件的事（`file`）qapp 的 `Event` 里还没有。
 fn on_event(v: &Value) {
-    match v["kind"].as_str() {
-        Some("action") => {
-            let key = v["key"].as_str().unwrap_or("").to_string();
-            let item = v["item"].as_str().map(str::to_string);
-            with(|st| on_action(st, &key, item.as_deref()));
-        }
+    with(|st| match v["kind"].as_str() {
         // 人从控制台传来一个文件（qingos 的 ADR 0061）。不看事件里的名字：数据目录里有什么收什么。
-        Some("file") => with(|st| {
-            scan_inbox(st);
-            if matches!(st.view, View::Shelf { .. }) {
-                show(st);
+        Some("file") => scan_inbox(st),
+        Some("timer") if v["tag"].as_str() == Some("import") => import_tick(st),
+        Some("position") => {
+            if let Event::Position { page, name, para, ch, end_para, end_ch } = Event::parse(v) {
+                on_position(st, &page, &name, (para, ch), (end_para, end_ch));
             }
-        }),
-        Some("timer") if v["tag"].as_str() == Some("import") => with(|st| {
-            import_tick(st);
-            // 人在读别的书时不打断他：只有停在书架上才换页。
-            if matches!(st.view, View::Shelf { .. }) {
-                show(st);
-            }
-        }),
+        }
         _ => {}
-    }
-}
-
-/// 起来的时候交第一页：有在读的书就接着读，没有给书架。顺便看看有没有上次没收完的文件。
-fn first_page() {
-    // 家上的按钮要有一张钉着的卡才算有内容：没有的话，系统不用这个 app 的版面。
-    host::push(Card::text("点开看书架，接着读", "").with_title("读书").with_ref(PAGE).pinned());
-    with(|st| {
-        scan_inbox(st);
-        st.view = match st.saved.reading.clone() {
-            Some(id) if open_book(st, &id).is_ok() => View::Reader,
-            _ => View::Shelf { page: 0 },
-        };
-        show(st);
     });
 }
 
 // ───────────────────────── 能力 ─────────────────────────
 
-struct Shelf;
-impl Capability for Shelf {
+struct ShelfCap;
+impl Capability for ShelfCap {
     fn spec(&self) -> ToolSpec {
-        ToolSpec::new("reader.shelf", "看读书的书架：传进来的书", json!({ "type": "object", "properties": {} }))
+        ToolSpec::new("reader.shelf", "看读书的书架：人传进来的书，每本读到哪", json!({ "type": "object", "properties": {} }))
             .risk(Risk::Local)
             .preview("看读书的书架")
             .intent("读书 书架")
-            .intent("打开 读书")
     }
     fn call(&self, _args: Value) -> Result<Outcome> {
         with(|st| {
-            st.view = View::Shelf { page: 0 };
-            show(st);
-            let items: Vec<ListItem> =
-                st.saved.shelf.iter().take(8).map(|b| ListItem::new(b.title.clone()).secondary(b.author.clone()).key(format!("book:{}", b.id))).collect();
-            let n = st.saved.shelf.len();
-            let titles: Vec<&str> = st.saved.shelf.iter().take(3).map(|b| b.title.as_str()).collect();
-            let spoken = if n == 0 { "书架是空的。".to_string() } else { format!("书架上有{}本书，最近读的是{}。", spoken::cn_num(n as u64), titles.join("、")) };
-            Ok(Outcome::with_card(json!({ "books": st.saved.shelf }), format!("看了读书的书架：{n} 本"), Effect::None, Card::list("书架", items, spoken)))
+            let shelf = &st.saved.shelf;
+            let books: Vec<Value> = shelf
+                .iter()
+                .map(|b| {
+                    json!({
+                        "id": b.id, "title": b.title, "author": b.author,
+                        "chapters": b.chapters, "chapter": number(b.at), "pct": b.pct,
+                        "reading": st.saved.reading.as_deref() == Some(b.id.as_str()),
+                    })
+                })
+                .collect();
+            let items: Vec<ListItem> = shelf.iter().take(8).map(|b| ListItem::new(b.title.clone()).secondary(b.author.clone())).collect();
+            let n = shelf.len();
+            let titles: Vec<&str> = shelf.iter().take(3).map(|b| b.title.as_str()).collect();
+            let spoken = if n == 0 {
+                "读书的书架上还没有书。".to_string()
+            } else {
+                format!("读书的书架上有{}本书，前面的是{}。", spoken::cn_num(n as u64), titles.join("、"))
+            };
+            Ok(Outcome::with_card(json!({ "books": books }), format!("看了读书的书架：{n} 本"), Effect::None, Card::list("书架", items, spoken)))
         })
     }
 }
@@ -764,60 +724,144 @@ impl Capability for Open {
         ToolSpec::new(
             "reader.open",
             "打开读书的书架上的一本书接着读",
-            json!({ "type": "object", "properties": { "title": { "type": "string", "description": "书名，或者书名里的几个字。不写就是上次读的那本" } } }),
+            json!({ "type": "object", "properties": {
+                "book": { "type": "string", "description": "书的编号、书名，或者书名里的几个字。不写就是在读的那本" },
+                "chapter": { "type": "string", "description": "去哪一章：章的编号（从 1 数），或者章名里的几个字。不写就接着上次的地方" }
+            } }),
         )
         .risk(Risk::Local)
-        .preview("打开读书里的{title|上次读的书}")
+        .preview("打开读书里的{book|在读的书}")
+        .intent("读 本地 的 {book:text}")
     }
     fn call(&self, args: Value) -> Result<Outcome> {
-        let want = args["title"].as_str().unwrap_or("").trim().trim_matches(['《', '》']).to_string();
+        let want = args["book"].as_str().unwrap_or("").trim().to_string();
+        let chapter = match &args["chapter"] {
+            Value::String(s) => s.trim().to_string(),
+            Value::Number(n) => n.to_string(),
+            _ => String::new(),
+        };
         with(|st| {
-            let shelf = &st.saved.shelf;
             let book = if want.is_empty() {
-                shelf.first()
+                st.saved.reading.clone().and_then(|id| book_of(st, &id)).or_else(|| st.saved.shelf.first().cloned())
             } else {
-                shelf.iter().find(|b| b.title == want).or_else(|| shelf.iter().find(|b| b.title.contains(&want)))
+                find_book(st, &want)
             };
-            let Some(book) = book.cloned() else { bail!("书架上没有这本书") };
-            open_book(st, &book.id)?;
-            st.view = View::Reader;
-            show(st);
-            let ch = current(st).and_then(|b| st.toc.get(b.at)).cloned().unwrap_or_default();
-            Ok(Outcome::with_card(
-                json!({ "book": book.title, "chapter": ch }),
-                format!("打开了《{}》", book.title),
-                Effect::None,
-                Card::text(format!("《{}》\n{}", book.title, ch), format!("打开了{}，读到{}。", book.title, ch)),
-            ))
+            let Some(book) = book else { bail!("读书的书架上没有这本书。") };
+            if !chapter.is_empty() {
+                let toc = toc_of(&book.id).unwrap_or_default();
+                let Some(i) = find_chapter(&toc, &chapter) else { bail!("《{}》里没有这一章。", book.title) };
+                if let Some(b) = st.saved.shelf.iter_mut().find(|b| b.id == book.id) {
+                    set_chapter(b, i, false, &toc);
+                }
+                save(st);
+                qapp::changed(&toc_addr(&book.id));
+            }
+            qapp::go(&reader_addr(&book.id));
+            Ok(Outcome::silent(json!({ "book": book.title, "id": book.id }), format!("打开了《{}》", book.title), Effect::None))
         })
     }
 }
 
-struct Turn;
-impl Capability for Turn {
+struct ChapterCap;
+impl Capability for ChapterCap {
     fn spec(&self) -> ToolSpec {
-        ToolSpec::new("reader.turn", "读书翻一页", json!({ "type": "object", "properties": { "back": { "type": "boolean", "description": "true 是往回翻" } } }))
-            .risk(Risk::Local)
-            .preview("读书翻页")
+        ToolSpec::new(
+            "reader.chapter",
+            "读书里换到一本书的另一章",
+            json!({ "type": "object", "required": ["book", "to"], "properties": {
+                "book": { "type": "string", "description": "书的编号" },
+                "to": { "type": "string", "description": "next 是下一章，prev 是上一章，别的是章的编号（从 1 数）" }
+            } }),
+        )
+        .risk(Risk::Local)
+        .preview("读书换一章")
     }
     fn call(&self, args: Value) -> Result<Outcome> {
-        let back = args["back"].as_bool().unwrap_or(false);
+        let id = args["book"].as_str().unwrap_or("").to_string();
+        let to = match &args["to"] {
+            Value::String(s) => s.trim().to_string(),
+            Value::Number(n) => n.to_string(),
+            _ => String::new(),
+        };
         with(|st| {
-            turn(st, !back)?;
-            st.view = View::Reader;
-            show(st);
-            let i = page_index(st);
-            Ok(Outcome::silent(json!({ "page": i + 1, "pages": st.pages.len() }), "读书翻了一页", Effect::None))
+            let Some(b) = st.saved.shelf.iter_mut().find(|b| b.id == id) else { bail!("读书的书架上没有这本书。") };
+            let toc = toc_of(&id).unwrap_or_default();
+            let n = toc.len();
+            if n == 0 {
+                bail!("《{}》的目录不见了。", b.title);
+            }
+            let at = b.at.min(n - 1);
+            let (i, back) = match to.as_str() {
+                "next" if at + 1 < n => (at + 1, false),
+                "next" => bail!("已经是最后一章了。"),
+                // 往前翻到上一章：人要看到它的最后一屏。
+                "prev" if at > 0 => (at - 1, true),
+                "prev" => bail!("已经是第一章了。"),
+                k => match k.parse::<usize>() {
+                    Ok(k) if (1..=n).contains(&k) => (k - 1, false),
+                    _ => bail!("这本书里没有这一章。"),
+                },
+            };
+            set_chapter(b, i, back, &toc);
+            let title = toc[i].clone();
+            save(st);
+            qapp::changed(&toc_addr(&id));
+            qapp::go(&reader_addr(&id));
+            Ok(Outcome::silent(json!({ "chapter": title }), format!("换到了「{title}」"), Effect::None))
+        })
+    }
+}
+
+struct Delete;
+impl Delete {
+    /// 要删的那一本。只认书的编号和完整的书名：删了找不回来，不照书名里的几个字猜。
+    fn target(st: &State, args: &Value) -> Result<Book> {
+        let want = args["book"].as_str().unwrap_or("").trim().trim_matches(['《', '》']).to_string();
+        let shelf = &st.saved.shelf;
+        match shelf.iter().find(|b| b.id == want).or_else(|| shelf.iter().find(|b| b.title == want)) {
+            Some(b) => Ok(b.clone()),
+            None => bail!("读书的书架上没有这本书。"),
+        }
+    }
+}
+impl Capability for Delete {
+    fn spec(&self) -> ToolSpec {
+        ToolSpec::new(
+            "reader.delete",
+            "从读书的书架上删除一本书：删除它的文件和读到哪。删了找不回来，要再传一次",
+            json!({ "type": "object", "required": ["book"], "properties": {
+                "book": { "type": "string", "description": "书的编号，或者完整的书名" }
+            } }),
+        )
+        .risk(Risk::Irreversible)
+        .preview("删除《{book}》")
+    }
+    fn check(&self, args: &Value) -> Result<()> {
+        with(|st| Delete::target(st, args).map(|_| ()))
+    }
+    fn call(&self, args: Value) -> Result<Outcome> {
+        with(|st| {
+            let book = Delete::target(st, &args)?;
+            remove_book(st, &book.id);
+            qapp::go("shelf");
+            Ok(Outcome::silent(json!({ "book": book.title, "id": book.id }), format!("删除了《{}》", book.title), Effect::None))
         })
     }
 }
 
 qapp::main!(|app| {
-    app.add(Shelf);
+    app.add(ShelfCap);
     app.add(Open);
-    app.add(Turn);
+    app.add(ChapterCap);
+    app.add(Delete);
+    app.page("shelf", |_| with(|st| shelf_page(st)));
+    app.page("reader", |a| with(|st| reader_page(st, a)));
+    app.page("toc", |a| with(|st| toc_page(st, a)));
+    // 入口：书架。
+    app.entry(|| "shelf".to_string());
     app.on_event(on_event);
-    first_page();
+    // 起来的时候看一遍：上次没收完的文件接着收。
+    with(scan_inbox);
 });
 
 #[cfg(test)]

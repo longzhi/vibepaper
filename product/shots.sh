@@ -13,6 +13,7 @@ CFG=()
 [ -f "$ROOT/.cargo/sdk-local.toml" ] && CFG=(--config "$ROOT/.cargo/sdk-local.toml")
 # app 交的页和两张卡（JSON）。
 (cd "$ROOT" && WEREAD_DUMP=$OUT/pages cargo "${CFG[@]}" test -q -p weread dump 2>/dev/null >/dev/null)
+(cd "$ROOT" && READER_DUMP=$OUT/pages cargo "${CFG[@]}" test -q -p reader dump 2>/dev/null >/dev/null)
 # 机型和产品的配置接在一起，和镜像里的一样。
 cat "$ROOT/machine/${VP_MACHINE:-kindlepw1}/qing.toml" "$HERE/qing.toml" > "$HERE/.shots.toml"
 QCFG=()
@@ -22,7 +23,7 @@ QING_PRODUCT=$HERE/.shots.toml QING_CARDS=$OUT/pages/card-now.json,$OUT/pages/ca
   cargo "${QCFG[@]}" test -q -p qscreen product_home_from_files >/dev/null
 QING_PRODUCT=$HERE/.shots.toml QING_CARDS=$OUT/pages/card-now-out.json QING_PAGE_NAME=vp-out QING_SHOTS=$OUT \
   cargo "${QCFG[@]}" test -q -p qscreen product_home_from_files >/dev/null
-for n in login shelf reader toc reader-waiting reader-failed; do
+for n in login shelf reader toc reader-waiting reader-failed reader-shelf reader-shelf-empty reader-reader reader-toc; do
   QING_PAPER=1 QING_PAGE=$OUT/pages/$n.json QING_PAGE_NAME=app-$n QING_SHOTS=$OUT cargo "${QCFG[@]}" test -q -p qscreen app_page_from_file >/dev/null
 done
 QING_PAPER=1 QING_PAGE_EXIT=1 QING_PAGE=$OUT/pages/reader.json QING_PAGE_NAME=app-reader-bar QING_SHOTS=$OUT cargo "${QCFG[@]}" test -q -p qscreen app_page_from_file >/dev/null
