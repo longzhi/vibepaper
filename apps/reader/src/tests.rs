@@ -311,7 +311,7 @@ fn reader_page_hands_over_the_whole_chapter_as_long_text() {
     assert_eq!(p.handed.len(), 3);
     assert_eq!(p.handed[0], Node::link("目录", format!("toc?book={id}")));
     assert_eq!(p.handed[1], Node::progress(0.0).label("第 1 章，共 4 章"));
-    assert_eq!(p.handed[2], Node::action("删除这本书", "reader.delete", json!({ "book": id })));
+    assert_eq!(p.handed[2], Node::link("删除这本书", remove_addr(&id)));
     assert_eq!(p.spoken, format!("《{TITLE}》，第一章 春天，读了 0%。"));
     assert!(p.buttons().is_empty(), "没有旧写法的按钮");
     for word in ["上一页", "下一页", "书架", "稍等"] {
@@ -554,10 +554,16 @@ fn delete_capability_removes_the_book_and_its_files() {
         assert_eq!(call_cap("reader.delete", bad)["isError"], true);
     }
     assert_eq!(entries(&page_at("shelf").unwrap()).len(), 2);
-    // 人点了阅读页交给系统的那个按钮。
+    // 人点了阅读页交给系统的那个按钮：先去一页，那一页上才有删除的按钮（点屏的按钮系统不再问）。
     let p = page_at(&reader_addr(&id)).unwrap();
-    let Node::Button { label, then: Some(Do::Call { name, args }), .. } = &p.handed[2] else { panic!("第三个是调能力的按钮") };
+    let Node::Button { label, then: Some(Do::Go { to }), .. } = &p.handed[2] else { panic!("第三个是去页的按钮") };
     assert_eq!(label, "删除这本书");
+    let p = page_at(to).unwrap();
+    assert_eq!(p.title, "删除这本书");
+    let Node::Col { items, .. } = p.tree.clone() else { panic!("一列") };
+    let Node::Button { label, then: Some(Do::Call { name, args }), .. } = &items[2] else { panic!("第三个是调能力的按钮") };
+    assert_eq!(label, "删除");
+    assert_eq!(items[3], Node::link("不删除", reader_addr(&id)));
     assert!(Delete.check(args).is_ok());
     assert_eq!(call_cap(name, args.clone())["isError"], false);
     assert_eq!(went(), vec!["shelf".to_string()]);
@@ -568,6 +574,7 @@ fn delete_capability_removes_the_book_and_its_files() {
     // 它的两页现在报出错。
     assert!(failed(&page_at(&reader_addr(&id)).unwrap()).unwrap().starts_with("没有这本书\n"));
     assert!(failed(&page_at(&toc_addr(&id)).unwrap()).is_some());
+    assert!(failed(&page_at(&remove_addr(&id)).unwrap()).is_some());
     // 重启以后也没有。照完整的书名删另一本。
     restart();
     assert_eq!(entries(&page_at("shelf").unwrap()).len(), 1);

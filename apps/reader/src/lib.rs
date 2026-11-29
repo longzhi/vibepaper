@@ -166,6 +166,10 @@ fn reader_addr(id: &str) -> String {
     Address::new("reader").with("book", id).tail()
 }
 
+fn remove_addr(id: &str) -> String {
+    Address::new("remove").with("book", id).tail()
+}
+
 fn toc_addr(id: &str) -> String {
     Address::new("toc").with("book", id).tail()
 }
@@ -624,9 +628,30 @@ fn reader_page(st: &State, a: &Address) -> Page {
         .hand(vec![
             Node::link("目录", toc_addr(&id)),
             Node::progress(b.pct as f32 / 100.0).label(format!("第 {} 章，共 {n} 章", b.at + 1)),
-            Node::action("删除这本书", "reader.delete", json!({ "book": id })),
+            // 删了找不回来，点屏的按钮系统不再问（ADR 0062 第 13 条）。所以这个按钮先去一页，在那一页才删。
+            Node::link("删除这本书", remove_addr(&id)),
         ])
         .with_spoken(format!("《{}》，{}，读了 {}%。", b.title, title, b.pct))
+}
+
+/// 删书以前的一页：写清楚删什么、找不找得回来。两个按钮：删除、不删除。
+fn remove_page(st: &State, a: &Address) -> Page {
+    let id = a.get("book").unwrap_or("").to_string();
+    let Some(b) = book_of(st, &id) else {
+        return Page::failed("删除这本书", "没有这本书\n书架上没有这本书。回书架看一下。").with_parent("shelf");
+    };
+    Page::new(
+        "",
+        "删除这本书",
+        Node::col(vec![
+            Node::text(format!("删除《{}》？", b.title)).size(Size::Large).bold(),
+            Node::text("书的文件和读到哪都会删除。删了找不回来，要读就再传一次。"),
+            Node::action("删除", "reader.delete", json!({ "book": id })),
+            Node::link("不删除", reader_addr(&id)),
+        ]),
+    )
+    .with_parent(reader_addr(&id))
+    .with_spoken(format!("要删除《{}》吗？删了找不回来。", b.title))
 }
 
 fn toc_page(st: &State, a: &Address) -> Page {
@@ -857,6 +882,7 @@ qapp::main!(|app| {
     app.page("shelf", |_| with(|st| shelf_page(st)));
     app.page("reader", |a| with(|st| reader_page(st, a)));
     app.page("toc", |a| with(|st| toc_page(st, a)));
+    app.page("remove", |a| with(|st| remove_page(st, a)));
     // 入口：书架。
     app.entry(|| "shelf".to_string());
     app.on_event(on_event);
