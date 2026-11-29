@@ -2050,15 +2050,27 @@ fn login_fail(st: &mut State, why: &str) {
     qapp::changed("login");
 }
 
+/// 把登录拿到的 token 换成网页的 cookie。服务端设的 cookie 在 take_cookies 里收了。
+fn session_init(st: &mut State, vid: &str, access: &str, refresh: &str) {
+    let vid_num: Value = vid.parse::<i64>().map(|n| json!(n)).unwrap_or(json!(vid));
+    let _ = send(
+        st,
+        "POST",
+        "/web/login/session/init",
+        Some(&json!({ "vid": vid_num, "pf": 0, "skey": access, "rt": refresh })),
+        &format!("{BASE}/"),
+    );
+}
+
 fn login_done(st: &mut State, vid: &str, access: &str, refresh: &str) {
-    st.saved.cookies.insert("wr_vid".into(), vid.to_string());
-    st.saved
-        .cookies
-        .insert("wr_skey".into(), access.to_string());
+    // 服务端设了的 cookie 说了算（session/init 设的）。没设的才自己拼。
+    let c = &mut st.saved.cookies;
+    c.entry("wr_vid".into()).or_insert_with(|| vid.to_string());
+    c.entry("wr_skey".into()).or_insert_with(|| access.to_string());
     if !refresh.is_empty() {
-        st.saved.cookies.insert("wr_rt".into(), proto::uri(refresh));
+        c.entry("wr_rt".into()).or_insert_with(|| proto::uri(refresh));
     }
-    st.saved.cookies.insert("wr_ql".into(), "0".into());
+    c.entry("wr_ql".into()).or_insert_with(|| "0".into());
     st.saved.skey_at = now();
     login_stop(st);
     save(st);
@@ -2099,7 +2111,11 @@ fn login_reply(st: &mut State, result: Result<Reply>) {
             if vid.is_empty() || vid == "null" || access.is_empty() {
                 return login_fail(st, "登录回来的东西不全。再试一次。");
             }
-            return login_done(st, &vid, access, refresh);
+            // 把 token 换成网页的 cookie（docs/weread-research.md 1.2 第 5 步）。原来只是自己拼 cookie，
+            // 续期总是回 -12013，过几个小时就要重新扫码（11-29 真机）。换不成就照旧用自己拼的。
+            let (access, refresh) = (access.to_string(), refresh.to_string());
+            session_init(st, &vid, &access, &refresh);
+            return login_done(st, &vid, &access, &refresh);
         }
         match v["logicCode"].as_str().unwrap_or("") {
             "LOGIN_TIMEOUT" => login_expired(st),
@@ -2141,15 +2157,7 @@ fn login_reply(st: &mut State, result: Result<Reply>) {
             .ok_or_else(|| anyhow!("登录没成：{}。", brief(&r)))?
             .to_string();
         let refresh = w["refreshToken"].as_str().unwrap_or("").to_string();
-        // 把 token 换成网页的 cookie。服务端设的 cookie 在 take_cookies 里收了。
-        let vid_num: Value = vid.parse::<i64>().map(|n| json!(n)).unwrap_or(json!(vid));
-        let _ = send(
-            st,
-            "POST",
-            "/web/login/session/init",
-            Some(&json!({ "vid": vid_num, "pf": 0, "skey": access, "rt": refresh })),
-            &format!("{BASE}/"),
-        );
+        session_init(st, &vid, &access, &refresh);
         Ok((vid, access, refresh))
     })();
     match done {

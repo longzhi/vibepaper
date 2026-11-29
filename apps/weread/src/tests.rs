@@ -392,6 +392,37 @@ fn entry_goes_to_login_then_scan_then_shelf() {
 }
 
 #[test]
+fn login_turns_the_tokens_into_web_cookies_and_keeps_what_the_server_set() {
+    let _g = fresh();
+    let inner = login_server(Arc::new(StdMutex::new(2)));
+    let inits = Arc::new(StdMutex::new(Vec::<Value>::new()));
+    let i2 = inits.clone();
+    net::test::set(move |req: &Value| {
+        if url_of(req).ends_with("/web/login/session/init") {
+            i2.lock().unwrap().push(body_of(req));
+            let mut r = net::test::json_reply(json!({ "success": 1 }));
+            r.headers.push(("set-cookie".into(), "wr_skey=SKEY1; Path=/; Domain=.weread.qq.com; HttpOnly".into()));
+            r.headers.push(("set-cookie".into(), "wr_rt=WEB_RT; Path=/; Domain=.weread.qq.com; HttpOnly".into()));
+            return Ok(r);
+        }
+        inner(req)
+    });
+    page_at("");
+    timer("login_begin");
+    timer("login");
+    pump();
+    // 扫码登录拿到的 token 换了一次网页的 cookie，带着 vid、skey、rt。
+    let sent = inits.lock().unwrap().clone();
+    assert_eq!(sent.len(), 1);
+    assert_eq!((sent[0]["vid"].clone(), sent[0]["skey"].clone(), sent[0]["rt"].clone()), (json!(7788), json!("SKEY1"), json!("R/T=")));
+    // 服务端设的 wr_rt 留着，不拿自己拼的盖掉。
+    with(|st| {
+        assert_eq!(st.saved.cookies["wr_rt"], "WEB_RT");
+        assert_eq!(st.saved.cookies["wr_vid"], "7788");
+    });
+}
+
+#[test]
 fn expired_qr_tells_the_person_and_offers_a_new_one() {
     let _g = fresh();
     net::test::set(move |req| {
