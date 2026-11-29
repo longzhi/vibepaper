@@ -76,7 +76,7 @@ default_app = "weread"               # 这台设备平时用的 app
 paper = "#ffffff"
 card = "#ffffff"
 ink = "#000000"
-ink2 = "#333333"
+ink2 = "#222222"
 accent = "#000000"
 accent_ink = "#ffffff"
 blue = "#000000"
@@ -91,7 +91,7 @@ radius_button = 0
 lo = "#dcdcd6"
 hi = "#ffffff"
 line = "#8a8a84"
-ink3 = "#8a8a84"
+ink3 = "#555555"                     # 电子纸上浅灰的细字发虚（11-29 真机）：小字用深灰
 
 # 节奏：app 主动推的卡什么时候放。免打扰时段攒着，过了一起放；人在说话时也先攒着。
 [rhythm]
