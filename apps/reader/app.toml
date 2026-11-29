@@ -1,0 +1,23 @@
+# 读书：读自己传进来的书。书从控制台传（app 列表里的「传文件」），不联网。做法在 docs/reader.md。
+[app]
+name        = "reader"
+title       = "读书"
+version     = "0.1.0"
+description = "读自己传进来的书：EPUB、TXT。书架、目录、一页一页读，记着读到哪"
+command     = "bin/reader.cwasm"
+network     = false
+# 收书的时候整本在内存里：书的文件、解开的一章、分好的段。
+memory_mb   = 96
+# 收人传来的哪几种文件（qingos 的 ADR 0061）。
+files       = ["epub", "txt"]
+
+# 家上放一个大按钮，点了开读书的页。
+[layout]
+slots = ["sys:clock", "sys:date-full", "main"]
+
+[layout.grid]
+col = [
+  { slot = 1, look = "plain", scale = 2.0 },
+  { slot = 2, look = "plain" },
+  { slot = 3, look = "button", label = "读书", icon = "list" },
+]

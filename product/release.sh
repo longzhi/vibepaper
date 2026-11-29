@@ -23,4 +23,4 @@ gzip -dc "$S/rootfs.cpio.gz" | (cd "$S" && cpio -id --quiet etc/qing.toml 2>/dev
 mkdir -p "$REL"
 PREV="$REL/kindlepw1/$CH.json"
 ( cd "$QINGOS" && cargo run -q -p qdevice -- ota release "$S" "$REL" --channel "$CH" --key "$KEY" $([ -f "$PREV" ] && echo --prev "$PREV") )
-echo "发布写在 $REL（通道 $CH）。设备经 product/tether.py 取：http://qing.update/kindlepw1/$CH.json"
+echo "发布写在 $REL（通道 $CH）。设备的 [update] url 是 https://updates.korekore.ai/vibepaper：这份发布要传到那里设备才取得到（docs/ota.md，还没做）"
