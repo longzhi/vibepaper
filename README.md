@@ -2,7 +2,7 @@
 
 [English](README.en.md)
 
-VibePaper 让老的电子纸阅读器接着用。系统是 [QingOS](https://github.com/longzhi/qingos)，内核是 Linux 主线。
+VibePaper 让老的电子纸阅读器接着用。系统是 QingOS，内核是 Linux 主线。
 第一台硬件是 Kindle Paperwhite 第一代（2012 年，256 MB 内存）。
 
 它不改写 Kindle 出厂的任何分区。重启设备，就回到原厂的 Kindle。
@@ -31,7 +31,7 @@ VibePaper 让老的电子纸阅读器接着用。系统是 [QingOS](https://gith
 4. [docs/boot.md](docs/boot.md)：出根文件系统，把 VibePaper 起到 Kindle 上。
 5. [docs/ota.md](docs/ota.md)：在线升级。
 
-内核、设备树和内核补丁在 QingOS 的 `image/board/kindlepw1/`。
+内核、设备树、内核补丁和出镜像的工具在 QingOS 里。QingOS 还没有公开，所以现在不能只用这个仓库从源码出完整的镜像。
 
 两个 app 的说明：[docs/weread.md](docs/weread.md)、[docs/reader.md](docs/reader.md)。界面的说明：[docs/ui.md](docs/ui.md)。
 

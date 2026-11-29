@@ -2,7 +2,7 @@
 
 [中文](README.md)
 
-VibePaper gives old e-paper readers a second life. It runs [QingOS](https://github.com/longzhi/qingos) on a mainline Linux kernel.
+VibePaper gives old e-paper readers a second life. It runs QingOS on a mainline Linux kernel.
 The first supported device is the Kindle Paperwhite 1 (2012, 256 MB of RAM).
 
 It does not write to any factory partition. Reboot the device and you are back in the stock Kindle system.
@@ -31,7 +31,7 @@ Back up the whole eMMC before you change anything. Read the steps in this order:
 4. [docs/boot.md](docs/boot.md): build the root file system and start VibePaper on the Kindle.
 5. [docs/ota.md](docs/ota.md): over-the-air updates.
 
-The kernel, device tree and kernel patches are in QingOS under `image/board/kindlepw1/`.
+The kernel, device tree, kernel patches and image build tools are in QingOS. QingOS is not public yet, so you cannot build a full image from this repository alone for now.
 
 App notes: [docs/weread.md](docs/weread.md), [docs/reader.md](docs/reader.md). UI notes: [docs/ui.md](docs/ui.md).
 
