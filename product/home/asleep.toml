@@ -1,0 +1,62 @@
+# VibePaper 睡着时的那一幅：正在读的书。照设计稿 Asleep。电子纸不通电也留着这一幅。
+# 这台设备的电源键还没有驱动：碰一下屏醒。
+size = [758, 1024]
+background = "paper"
+
+[[item]]
+at = [179, 96, 400, 560]
+fill = "lo"
+border = ["ink", 2]
+[[item]]
+at = [211, 136, 336, 320]
+text = "{now.title}"
+font = "serif"
+size = 64
+weight = 700
+leading = 1.2
+lines = 4
+[[item]]
+at = [211, 580, 336, 32]
+text = "{now.author}"
+size = 24
+[[item]]
+at = [179, 96, 400, 560]
+image = "{now}"
+border = ["ink", 2]
+
+[[item]]
+at = [40, 700, 678, 32]
+text = "{now.chapter}"
+size = 24
+align = "center"
+lines = 1
+[[item]]
+at = [40, 742, 678, 28]
+text = "{now.pct_text}"
+size = 20
+color = "ink2"
+align = "center"
+
+[[item]]
+at = [211, 300, 336, 80]
+text = "VibePaper"
+font = "serif"
+size = 56
+weight = 700
+align = "center"
+when = "!{now.has_book}"
+
+[[item]]
+at = [64, 926, 630, 2]
+fill = "ink"
+[[item]]
+at = [64, 948, 400, 30]
+text = "点一下屏，接着读"
+size = 22
+weight = 500
+[[item]]
+at = [494, 948, 200, 30]
+text = "{sys.battery}"
+size = 18
+weight = 500
+align = "right"

@@ -6,3 +6,4 @@ out/
 *.wrf
 .DS_Store
 apps/*/bin/
+product/.shots.toml

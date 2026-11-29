@@ -5,6 +5,17 @@
 [[image.app]]
 path = "../apps/weread"
 
+# 家：照设计稿按坐标摆（qingos 的 ADR 0008、0014）。字从微信读书钉的两张卡里取。
+[screen.layout]
+name = "读书"
+slots = ["weread:now", "weread:recent"]
+coords = "home/home.toml"
+
+# 睡着时的那一幅：正在读的书。
+[screen.asleep]
+slots = ["weread:now"]
+coords = "home/asleep.toml"
+
 # 在线升级（qingos 的 docs/adr/0060）：设备取 <url>/<machine>/<channel>.json，比自己新就能装。
 # 认哪把公钥：product/update-keys/ 里的。私钥在仓库外（~/.config/qing/vibepaper-ota.key）。
 # url 现在指到开发时的升级服务器（product/tether.py 借网时一起给）。定了发布放在哪以后换成 https 的地址。

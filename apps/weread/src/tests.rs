@@ -1,6 +1,8 @@
 //! 整条路的测试：假的服务端照微信读书网页版的样子回。
+//! 测试像系统那样做事：要一页（`page_at`）、调能力（`call`）、送事件（`event`、`pump`）。
 
 use super::*;
+use host::test::{call as call_cap, event, page_at, pages, went};
 use std::sync::{Arc, Mutex as StdMutex, MutexGuard};
 
 static SERIAL: StdMutex<()> = StdMutex::new(());
@@ -9,8 +11,14 @@ static SERIAL: StdMutex<()> = StdMutex::new(());
 fn fresh() -> MutexGuard<'static, ()> {
     let g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     host::test::reset();
-    *STATE.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    restart();
     g
+}
+
+/// 像设备重启：内存里的状态没了，存着的数据还在。
+fn restart() {
+    *STATE.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    qinit();
 }
 
 fn url_of(req: &Value) -> String {
@@ -37,48 +45,136 @@ fn body_of(req: &Value) -> Value {
         .unwrap_or(Value::Null)
 }
 
+/// 把不等的请求的结果都送进 app，送到没有新的为止。
 fn pump() {
-    for ev in net::test::take_events() {
-        on_event(&ev);
-    }
+    while host::test::pump() > 0 {}
 }
 
-fn act(key: &str) {
-    on_event(&json!({ "kind": "action", "key": key, "card": PAGE }));
-    // 「登录」先换页，真去取编号放在定时器里：测试里让它马上到点。
-    if key == "login" {
-        on_event(&json!({ "kind": "timer", "tag": "login_begin" }));
-    }
-}
-
-fn tap_item(k: &str) {
-    on_event(&json!({ "kind": "action", "key": "item", "item": k, "card": PAGE }));
-    // 开书先换成「稍等」的页，真去取放在定时器里：测试里让它马上到点。
-    if k.starts_with("book:") {
-        assert!(page_text().contains("稍等"));
-        on_event(&json!({ "kind": "timer", "tag": "open" }));
-    }
+fn timer(tag: &str) {
+    event(json!({ "kind": "timer", "tag": tag }));
 }
 
 fn last_page() -> Page {
-    host::test::pages().last().cloned().expect("app 没交页")
+    pages().last().cloned().expect("app 没交页")
 }
 
-fn page_text() -> String {
-    last_page().lines().join("\n")
+fn waiting(p: &Page) -> Option<&str> {
+    match &p.state {
+        PageState::Waiting { text } => Some(text),
+        _ => None,
+    }
 }
 
-const CHAPTER_1: &str = "<html><head><title>x</title></head><body><h1>第一章 开头</h1><p>这是第一段。</p><p>这是第二段，长一点，为了分页。</p></body></html>";
+fn failed(p: &Page) -> Option<&str> {
+    match &p.state {
+        PageState::Failed { text } => Some(text),
+        _ => None,
+    }
+}
+
+/// 页里的长文字：(名字, 段落, 第几段, 第几个字, 标题, 往前, 往后)。
+#[allow(clippy::type_complexity)]
+fn long_text(p: &Page) -> Option<(String, Vec<String>, u32, u32, Option<String>, Option<Do>, Option<Do>)> {
+    let Node::Col { items, .. } = &p.tree else {
+        return None;
+    };
+    items.iter().find_map(|n| match n {
+        Node::LongText { name, paras, para, ch, title, before, after } => Some((
+            name.clone(),
+            paras.clone(),
+            *para,
+            *ch,
+            title.clone(),
+            before.clone(),
+            after.clone(),
+        )),
+        _ => None,
+    })
+}
+
+fn entries(p: &Page) -> Vec<Entry> {
+    fn find(n: &Node) -> Option<Vec<Entry>> {
+        match n {
+            Node::List { items, .. } => Some(items.clone()),
+            Node::Col { items, .. } | Node::Row { items, .. } => items.iter().find_map(find),
+            _ => None,
+        }
+    }
+    find(&p.tree).unwrap_or_default()
+}
+
+const BOOK: &str = "43208843";
+const READER: &str = "reader?book=43208843";
+
+/// 《朝花夕拾》的目录：章的编号和名字。
+const CHAPTERS: [(i64, &str); 12] = [
+    (2, "小引"),
+    (119, "狗·猫·鼠"),
+    (120, "阿长与《山海经》"),
+    (121, "《二十四孝图》"),
+    (122, "五猖会"),
+    (123, "无常"),
+    (124, "从百草园到三味书屋"),
+    (125, "父亲的病"),
+    (126, "琐记"),
+    (127, "藤野先生"),
+    (128, "范爱农"),
+    (129, "后记"),
+];
+
+/// 《从百草园到三味书屋》开头的三段。
+const GARDEN: [&str; 3] = [
+    "我家的后面有一个很大的园，相传叫作百草园。现在是早已并屋子一起卖给朱文公的子孙了，连那最末次的相见也已经隔了七八年，其中似乎确凿只有一些野草；但那时却是我的乐园。",
+    "不必说碧绿的菜畦，光滑的石井栏，高大的皂荚树，紫红的桑椹；也不必说鸣蝉在树叶里长吟，肥胖的黄蜂伏在菜花上，轻捷的叫天子（云雀）忽然从草间直窜向云霄里去了。单是周围的短短的泥墙根一带，就有无限趣味。油蛉在这里低唱，蟋蟀们在这里弹琴。翻开断砖来，有时会遇见蜈蚣；还有斑蝥，倘若用手指按住它的脊梁，便会拍的一声，从后窍喷出一阵烟雾。",
+    "何首乌藤和木莲藤缠络着，木莲有莲房一般的果实，何首乌有臃肿的根。有人说，何首乌根是有像人形的，吃了便可以成仙，我于是常常拔它起来，牵连不断地拔起来，也曾因此弄坏了泥墙，却从来没有见过有一块根像人样。",
+];
+
+fn chapter_html(uid: i64, title: &str) -> String {
+    let paras: Vec<String> = if uid == 124 {
+        GARDEN.iter().map(|p| p.to_string()).collect()
+    } else {
+        vec![format!("这是「{title}」的第一段。"), "这是第二段。".to_string()]
+    };
+    let body: String = paras.iter().map(|p| format!("<p>{p}</p>")).collect();
+    format!("<html><head><title>x</title></head><body><h1>{title}</h1>{body}</body></html>")
+}
+
+fn shelf_json(covers: bool) -> Value {
+    let cover = |name: &str| if covers { format!("https://cdn.example/cover/{name}.jpg") } else { String::new() };
+    json!({
+        "books": [
+            { "bookId": "100", "title": "呐喊", "author": "鲁迅", "readUpdateTime": 5, "cover": cover("100") },
+            { "bookId": BOOK, "title": "朝花夕拾", "author": "鲁迅", "readUpdateTime": 9, "cover": cover("zhaohua") },
+            { "bookId": "101", "title": "红楼梦", "author": "曹雪芹", "readUpdateTime": 4, "cover": cover("big") },
+            { "bookId": "102", "title": "儒林外史", "author": "吴敬梓", "readUpdateTime": 0 },
+            { "bookId": "103", "title": "西游记", "author": "吴承恩", "readUpdateTime": 2, "finishReading": 1 }
+        ],
+        "bookProgress": [
+            { "bookId": BOOK, "progress": 37, "updateTime": 9 },
+            { "bookId": "100", "progress": 81, "updateTime": 5 },
+            { "bookId": "101", "progress": 12, "updateTime": 4 }
+        ]
+    })
+}
 
 /// 一个听话的服务端：登录了的请求都给，章节正文按真的格式编。
-fn server(skey: Arc<StdMutex<String>>) -> impl Fn(&Value) -> Result<Reply> + Send + 'static {
+fn server(skey: Arc<StdMutex<String>>, covers: bool) -> impl Fn(&Value) -> Result<Reply> + Send + 'static {
     move |req| {
         let url = url_of(req);
+        let out = |v: Value| Ok(net::test::json_reply(v));
+        if let Some(name) = url.strip_prefix("https://cdn.example/cover/") {
+            assert_eq!(header(req, "Cookie"), "", "封面在别的主机上，不带 cookie");
+            let body = match name {
+                "zhaohua.jpg" => [vec![0xff, 0xd8, 0xff, 0xe0], vec![0u8; 64]].concat(),
+                "big.jpg" => [vec![0xff, 0xd8], vec![0u8; COVER_MAX]].concat(),
+                _ => return Ok(Reply { status: 404, headers: vec![], body: vec![] }),
+            };
+            return Ok(Reply { status: 200, headers: vec![], body });
+        }
         let path = url.strip_prefix(BASE).unwrap_or(&url).to_string();
         let cookie = header(req, "Cookie");
         let good = format!("wr_skey={}", skey.lock().unwrap());
         let authed = cookie.contains(&good) && cookie.contains("wr_vid=7788");
-        let out = |v: Value| Ok(net::test::json_reply(v));
         if path.starts_with("/web/login/renewal") {
             *skey.lock().unwrap() = "SKEY2".into();
             let mut r = net::test::json_reply(json!({ "succ": 1 }));
@@ -92,66 +188,50 @@ fn server(skey: Arc<StdMutex<String>>) -> impl Fn(&Value) -> Result<Reply> + Sen
             return out(json!({ "errCode": -2012, "errMsg": "登录超时" }));
         }
         if path.starts_with("/web/shelf/sync") {
-            return out(json!({
-                "books": [
-                    { "bookId": "100", "title": "旧书", "author": "甲", "readUpdateTime": 5 },
-                    { "bookId": "43208843", "title": "新书", "author": "乙", "readUpdateTime": 9 }
-                ],
-                "bookProgress": []
-            }));
+            return out(shelf_json(covers));
         }
         if path.starts_with("/web/book/chapterInfos") {
-            assert_eq!(body_of(req)["bookIds"][0], "43208843");
-            return out(json!({ "data": [{ "bookId": "43208843", "updated": [
-                { "chapterUid": 2, "chapterIdx": 1, "title": "第一章 开头" },
-                { "chapterUid": 119, "chapterIdx": 2, "title": "第二章 后来" }
-            ] }] }));
+            assert_eq!(body_of(req)["bookIds"][0], BOOK);
+            let list: Vec<Value> = CHAPTERS
+                .iter()
+                .enumerate()
+                .map(|(i, (uid, title))| json!({ "chapterUid": uid, "chapterIdx": i + 1, "title": title }))
+                .collect();
+            return out(json!({ "data": [{ "bookId": BOOK, "updated": list }] }));
         }
         if path.starts_with("/web/book/getProgress") {
-            return out(
-                json!({ "book": { "chapterUid": 2, "chapterIdx": 1, "chapterOffset": 0, "progress": 1 } }),
-            );
+            return out(json!({ "book": { "chapterUid": 124, "chapterIdx": 7, "chapterOffset": 0, "progress": 37 } }));
         }
         if path.starts_with("/web/reader/") {
             // 地址是散列过的编号：书 k 章。
-            assert!(
-                path == format!("/web/reader/{}k{}", proto::e("43208843"), proto::e("2"))
-                    || path == format!("/web/reader/{}k{}", proto::e("43208843"), proto::e("119")),
-                "{path}"
-            );
+            assert!(path.starts_with(&format!("/web/reader/{}k", proto::e(BOOK))), "{path}");
             return Ok(Reply { status: 200, headers: vec![], body: br#"<html><script>window.__INITIAL_STATE__={"reader":{"psvts":"abc123ps","pclts":"x","token":"tok9"}};(function(){})()</script></html>"#.to_vec() });
         }
         if let Some(name) = path.strip_prefix("/web/book/chapter/") {
             let b = body_of(req);
             // 签名要对：照请求体的字段重算一遍。
-            let fields: Vec<(&str, String)> =
-                ["b", "c", "r", "st", "ct", "ps", "pc", "sc", "prevChapter"]
-                    .iter()
-                    .map(|k| {
-                        (
-                            *k,
-                            match &b[*k] {
-                                Value::String(s) => s.clone(),
-                                other => other.to_string(),
-                            },
-                        )
-                    })
-                    .collect();
-            assert_eq!(
-                b["s"].as_str().unwrap(),
-                proto::sign(&proto::sorted_query(&fields)),
-                "签名不对"
-            );
+            let fields: Vec<(&str, String)> = ["b", "c", "r", "st", "ct", "ps", "pc", "sc", "prevChapter"]
+                .iter()
+                .map(|k| {
+                    (
+                        *k,
+                        match &b[*k] {
+                            Value::String(s) => s.clone(),
+                            other => other.to_string(),
+                        },
+                    )
+                })
+                .collect();
+            assert_eq!(b["s"].as_str().unwrap(), proto::sign(&proto::sorted_query(&fields)), "签名不对");
             assert_eq!(b["ps"], "abc123ps");
             assert_eq!(b["pc"].as_str().unwrap(), proto::e(&b["ct"].to_string()));
-            assert_eq!(b["b"].as_str().unwrap(), proto::e("43208843"));
-            let text = if b["c"].as_str() == Some(proto::e("2").as_str()) {
-                CHAPTER_1.to_string()
-            } else {
-                "<html><body><p>第二章的正文。</p></body></html>".to_string()
-            };
+            assert_eq!(b["b"].as_str().unwrap(), proto::e(BOOK));
+            let (uid, title) = CHAPTERS
+                .iter()
+                .find(|(uid, _)| b["c"].as_str() == Some(proto::e(&uid.to_string()).as_str()))
+                .expect("没有这一章");
             // 整章编好，切成三段，每段带自己的 MD5 头。
-            let whole = proto::encode(&text);
+            let whole = proto::encode(&chapter_html(*uid, title));
             let enc = &whole[32..];
             let (a, rest) = enc.split_at(enc.len() / 3);
             let (m, z) = rest.split_at(rest.len() / 2);
@@ -161,21 +241,39 @@ fn server(skey: Arc<StdMutex<String>>) -> impl Fn(&Value) -> Result<Reply> + Sen
                 "e_3" => z,
                 other => panic!("没想到的分片 {other}"),
             };
-            let shard = format!(
-                "{}{}",
-                format!("{:x}", md5::compute(part.as_bytes())).to_uppercase(),
-                part
-            );
-            return Ok(Reply {
-                status: 200,
-                headers: vec![],
-                body: shard.into_bytes(),
-            });
+            let shard = format!("{}{}", format!("{:x}", md5::compute(part.as_bytes())).to_uppercase(), part);
+            return Ok(Reply { status: 200, headers: vec![], body: shard.into_bytes() });
         }
         if path.starts_with("/web/book/read") {
             return out(json!({ "succ": 1 }));
         }
         out(json!({}))
+    }
+}
+
+fn good_server() -> impl Fn(&Value) -> Result<Reply> + Send + 'static {
+    server(Arc::new(StdMutex::new("SKEY1".to_string())), false)
+}
+
+/// 服务端加上登录：拿码，问到第三次算扫了、确认了。
+fn login_server(polls: Arc<StdMutex<i32>>) -> impl Fn(&Value) -> Result<Reply> + Send + 'static {
+    let inner = good_server();
+    move |req| {
+        let url = url_of(req);
+        if url.ends_with("/api/auth/getLoginUid") {
+            return Ok(net::test::json_reply(json!({ "uid": "0f8fad5b-d9cb-469f-a165-70867728950e" })));
+        }
+        if url.contains("/api/auth/getLoginInfo") {
+            assert!(url.contains("uid=0f8fad5b"));
+            let mut n = polls.lock().unwrap();
+            *n += 1;
+            return Ok(net::test::json_reply(if *n < 3 {
+                json!({ "succeed": false, "logicCode": "WAIT" })
+            } else {
+                json!({ "succeed": true, "webLoginVid": 7788, "accessToken": "SKEY1", "refreshToken": "R/T=" })
+            }));
+        }
+        inner(req)
     }
 }
 
@@ -185,177 +283,317 @@ fn log_in_directly() {
         st.saved.cookies.insert("wr_skey".into(), "SKEY1".into());
         st.saved.cookies.insert("wr_rt".into(), "RT".into());
         st.saved.skey_at = now();
+        save(st);
     });
 }
 
+/// 登录好，书架取到，打开《朝花夕拾》取到正文。
+fn open_the_book() {
+    log_in_directly();
+    assert!(waiting(&page_at("shelf").unwrap()).is_some());
+    pump();
+    assert!(waiting(&page_at(READER).unwrap()).is_some());
+    pump();
+}
+
+fn position(name: &str, para: u32, ch: u32, end_para: u32, end_ch: u32) {
+    event(json!({ "kind": "position", "page": READER, "name": name, "para": para, "ch": ch, "end_para": end_para, "end_ch": end_ch }));
+}
+
 #[test]
-fn scan_login_then_shelf() {
+fn entry_goes_to_login_then_scan_then_shelf() {
     let _g = fresh();
     let polls = Arc::new(StdMutex::new(0));
-    let skey = Arc::new(StdMutex::new("SKEY1".to_string()));
-    let inner = server(skey);
-    let p2 = polls.clone();
-    net::test::set(move |req| {
-        let url = url_of(req);
-        if url.ends_with("/api/auth/getLoginUid") {
-            return Ok(net::test::json_reply(json!({ "uid": "uid-1234" })));
-        }
-        if url.contains("/api/auth/getLoginInfo") {
-            assert!(url.contains("uid=uid-1234"));
-            let mut n = p2.lock().unwrap();
-            *n += 1;
-            return Ok(net::test::json_reply(if *n < 3 {
-                json!({ "succeed": false, "logicCode": "WAIT" })
-            } else {
-                json!({ "succeed": true, "webLoginVid": 7788, "accessToken": "SKEY1", "refreshToken": "R/T=" })
-            }));
-        }
-        inner(req)
-    });
-    first_page();
-    assert!(page_text().contains("还没登录"));
-    act("login");
-    assert!(page_text().contains("用微信扫二维码"));
-    // 定时器到点一次，问一次。
+    net::test::set(login_server(polls.clone()));
+    // 没登录：入口去登录页。还没拿到码，页的状态是在等。
+    let p = page_at("").unwrap();
+    assert_eq!((p.ref_.as_str(), p.parent.as_deref()), ("login", None));
+    assert!(waiting(&p).unwrap().contains("二维码"));
+    with(|st| assert_eq!(card_now(st).fields.get("signed_out").map(String::as_str), Some("1")));
+    // 码取到了：登录页上有图和「换一个新码」。
+    timer("login_begin");
+    let p = last_page();
+    assert_eq!((p.ref_.as_str(), p.title.as_str()), ("login", "登录微信读书"));
+    let text = p.lines().join("\n");
+    assert!(text.contains("用手机上的微信扫这个码") && text.contains("（图：登录微信读书的二维码）"), "{text}");
+    assert_eq!(p.doings(), vec![("换一个新码".to_string(), Do::call("weread.login", json!({})))]);
+    assert_eq!(p.caps.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), ["weread.login"], "只在登录页能调");
+    assert!(page_at("shelf").unwrap().lines().join("").contains("扫码登录"), "没登录的人来到书架");
+    // 定时器到点一次，问一次。第三次：扫了，在手机上点了确认。没有输数字这一步。
     for _ in 0..3 {
-        on_event(&json!({ "kind": "timer", "tag": "login" }));
+        timer("login");
         pump();
     }
     assert_eq!(*polls.lock().unwrap(), 3);
-    let text = page_text();
-    assert!(text.contains("书架") && text.contains("新书"), "{text}");
-    // 最近读的在前。
-    assert!(text.find("新书").unwrap() < text.find("旧书").unwrap());
+    assert!(went().contains(&"shelf".to_string()), "登录好了去书架");
+    // 书架：最近读的在前，一本一条，点了去阅读页。
+    let p = page_at("shelf").unwrap();
+    assert_eq!((p.title.as_str(), p.parent.as_deref(), p.bare), ("书架", None, false));
+    let es = entries(&p);
+    assert_eq!(es.iter().map(|e| e.title.as_str()).collect::<Vec<_>>(), ["朝花夕拾", "呐喊", "红楼梦", "西游记", "儒林外史"]);
+    assert_eq!(es.iter().map(|e| e.note.as_deref().unwrap()).collect::<Vec<_>>(), ["37%", "81%", "12%", "读完了", "还没读"]);
+    assert_eq!(es[0].then, Some(Do::go(READER)));
+    assert!(es.iter().all(|e| !e.mark && e.image.is_none()));
     with(|st| {
         assert_eq!(st.saved.cookies["wr_vid"], "7788");
         assert_eq!(st.saved.cookies["wr_rt"], "R%2FT%3D");
         assert!(st.saved.cookies.contains_key("wr_fp"));
-        assert!(st.login.is_none());
+        assert!(matches!(st.login, LoginState::Idle));
+        let f = card_now(st).fields;
+        assert_eq!((f["signed_in"].as_str(), f["count"].as_str(), f["shelf"].as_str()), ("1", "5", "书架 · 5 本"));
+        assert!(!f.contains_key("signed_out"));
     });
-    // 存下来了：重新起来还是登录着的。
-    *STATE.lock().unwrap() = None;
-    with(|st| assert!(logged_in(st)));
+    // 已经登录的人来到登录页。
+    let p = page_at("login").unwrap();
+    assert_eq!(p.doings(), vec![("去书架".to_string(), Do::go("shelf"))]);
+    // 存下来了：重新起来还是登录着的，入口去书架。
+    restart();
+    assert_eq!(page_at("").unwrap().ref_, "shelf");
 }
 
 #[test]
-fn verification_code_is_typed_on_the_page() {
+fn expired_qr_tells_the_person_and_offers_a_new_one() {
     let _g = fresh();
-    let seen = Arc::new(StdMutex::new(Vec::<String>::new()));
-    let s2 = seen.clone();
-    let inner = server(Arc::new(StdMutex::new("SKEY1".to_string())));
     net::test::set(move |req| {
-        let url = url_of(req);
-        if url.ends_with("/api/auth/getLoginUid") {
-            return Ok(net::test::json_reply(json!({ "uid": "u" })));
+        if url_of(req).ends_with("/api/auth/getLoginUid") {
+            return Ok(net::test::json_reply(json!({ "uid": "uid-1234" })));
         }
-        if url.contains("/api/auth/getLoginInfo") {
-            let otp = url.rsplit("otp=").next().unwrap_or("").to_string();
-            s2.lock().unwrap().push(otp.clone());
-            return Ok(net::test::json_reply(match otp.as_str() {
-                "" => json!({ "succeed": false, "logicCode": "NEED_OTP" }),
-                "1234" => {
-                    json!({ "succeed": true, "webLoginVid": "7788", "accessToken": "SKEY1", "refreshToken": "RT" })
-                }
-                _ => json!({ "succeed": false, "logicCode": "OTP_NOT_MATCH" }),
-            }));
-        }
-        inner(req)
+        Ok(net::test::json_reply(json!({ "succeed": false, "logicCode": "WAIT" })))
     });
-    first_page();
-    act("login");
-    on_event(&json!({ "kind": "timer", "tag": "login" }));
-    pump();
-    assert!(page_text().contains("四位的验证码"));
-    for d in ["d9", "d9", "d9", "otp_del", "d9", "d9"] {
-        act(d);
-    }
-    on_event(&json!({ "kind": "timer", "tag": "login" }));
-    pump();
-    assert!(page_text().contains("验证码不对"));
-    for d in ["d1", "d2", "d3", "d4"] {
-        act(d);
-    }
-    on_event(&json!({ "kind": "timer", "tag": "login" }));
-    pump();
-    assert!(page_text().contains("新书"));
-    assert_eq!(*seen.lock().unwrap(), ["", "9999", "1234"]);
+    page_at("login");
+    timer("login_begin");
+    assert!(matches!(with(|st| st.login.clone()), LoginState::Shown(_)));
+    // 问服务端的那条线没有回音时，过期的定时器自己到点。
+    timer("login_deadline");
+    let p = last_page();
+    let text = p.lines().join("\n");
+    assert!(text.contains("这个码过期了") && !text.contains("（图"), "{text}");
+    assert!(p.state.is_normal());
+    // 点「换一个新码」：先在等，再出新码。
+    let (label, then) = p.doings()[0].clone();
+    assert_eq!((label.as_str(), then), ("换一个新码", Do::call("weread.login", json!({}))));
+    assert_eq!(call_cap("weread.login", json!({}))["isError"], false);
+    assert!(waiting(&last_page()).is_some());
+    timer("login_begin");
+    assert!(last_page().lines().join("").contains("（图"));
+    // 过期以后晚到的定时器不弄坏别的。
+    with(|st| st.login = LoginState::Idle);
+    timer("login_deadline");
+    assert!(matches!(with(|st| st.login.clone()), LoginState::Idle));
 }
 
 #[test]
-fn open_a_book_read_and_turn_pages() {
+fn no_network_at_login_is_a_failed_page_and_asking_again_retries() {
     let _g = fresh();
-    net::test::set(server(Arc::new(StdMutex::new("SKEY1".to_string()))));
+    net::test::set(|_| bail!("断网了"));
+    assert!(waiting(&page_at("login").unwrap()).is_some());
+    timer("login_begin");
+    let text = failed(&last_page()).unwrap().to_string();
+    assert!(text.starts_with("没登录成\n") && text.contains("没有连上网"), "{text}");
+    // 系统的「再试」是再要一次这一页：app 再去取码。
+    assert!(waiting(&page_at("login").unwrap()).is_some());
+    assert!(matches!(with(|st| st.login.clone()), LoginState::Getting));
+}
+
+#[test]
+fn read_a_book_by_address() {
+    let _g = fresh();
+    net::test::set(good_server());
     log_in_directly();
-    with(|st| {
-        st.saved.cols = 6;
-        st.saved.rows = 4;
-    });
-    act("shelf");
-    tap_item("book:43208843");
-    let text = page_text();
-    assert!(
-        text.contains("第一章 开头") && text.contains("这章第 1 页"),
-        "{text}"
-    );
-    assert!(!text.contains("<p>"));
-    // 一页放不下整章：翻下去能把字都看到，再翻到第二章。
-    let mut all = text.clone();
-    for _ in 0..12 {
-        act("next");
-        all.push_str(&page_text());
-    }
-    assert!(
-        all.contains("这是第一段。") && all.contains("为了分页") && all.contains("第二章的正文。"),
-        "{all}"
-    );
-    // 到头了没有「下一页」。
-    assert!(!last_page().buttons().iter().any(|(_, k)| k == "next"));
-    // 往回翻回到第一章的最后一页。
-    for _ in 0..3 {
-        act("prev");
-    }
-    assert!(page_text().contains("第 1 章"));
-    // 正文存下了，进度报过。
-    assert!(host::data_read(&chapter_key("43208843", 2)).is_some());
-    let reads: Vec<Value> = net::test::log()
-        .into_iter()
-        .filter(|r| url_of(r).ends_with("/web/book/read"))
-        .collect();
-    assert!(!reads.is_empty());
-    let b = body_of(&reads[0]);
-    assert_eq!(b["b"].as_str().unwrap(), proto::e("43208843"));
+    // 书架还没取到：在等。取到了：正常。
+    assert!(waiting(&page_at("shelf").unwrap()).unwrap().contains("书架"));
+    pump();
+    assert_eq!(entries(&last_page()).len(), 5);
+    // 阅读页：先是在等，带一句完整的话。等的时候有系统栏，有上一层。
+    let p = page_at(READER).unwrap();
+    assert_eq!(waiting(&p), Some("在取《朝花夕拾》。第一次打开要联网，几秒钟。"));
+    assert_eq!((p.title.as_str(), p.parent.as_deref(), p.bare), ("朝花夕拾", Some("shelf"), false));
+    assert!(with(|st| st.saved.last.is_none()), "去某一页不改变「最近读的是哪本」");
+    pump();
+    // 取到了：长文字。别的设备读到第 7 篇，跟过去。
+    let p = last_page();
+    assert_eq!((p.ref_.as_str(), p.title.as_str(), p.parent.as_deref(), p.bare), (READER, "朝花夕拾", Some("shelf"), true));
+    assert!(p.state.is_normal());
+    let (name, paras, para, ch, title, before, after) = long_text(&p).unwrap();
+    assert_eq!((name.as_str(), para, ch, title.as_deref()), ("124", 0, 0, Some("从百草园到三味书屋")));
+    assert_eq!(paras, GARDEN, "章名不在段落里，段落开头不加空格");
+    assert_eq!(before, Some(Do::call("weread.chapter", json!({ "book": BOOK, "to": "prev" }))));
+    assert_eq!(after, Some(Do::call("weread.chapter", json!({ "book": BOOK, "to": "next" }))));
+    assert_eq!(p.spoken, "《朝花夕拾》，从百草园到三味书屋，读了 37%。");
+    assert_eq!(p.handed[0], Node::link("目录", "toc?book=43208843"));
+    assert_eq!(p.handed[1], Node::progress(0.37).label("第 7 篇，共 12 篇"));
+    assert!(p.lines().contains(&"37%".to_string()));
+    assert!(p.buttons().is_empty() && !p.lines().join("").contains("稍等"));
+    // 正文存下了，进度报过一次。
+    assert!(host::data_read(&chapter_key(BOOK, 124)).is_some());
+    let reads = || -> Vec<Value> { net::test::log().into_iter().filter(|r| url_of(r).ends_with("/web/book/read")).collect() };
+    assert_eq!(reads().len(), 1);
+    let b = body_of(&reads()[0]);
+    assert_eq!(b["b"].as_str().unwrap(), proto::e(BOOK));
     assert_eq!(b["appId"].as_str().unwrap(), proto::app_id(proto::UA));
     assert!(b["s"].is_string() && b.get("rt").is_none());
-    // 目录：点第二章。
-    act("toc");
-    assert!(page_text().contains("第二章 后来"));
-    tap_item("ch:1");
-    assert!(page_text().contains("第二章的正文。"));
-    // 重新起来：不联网也接着读。
+
+    // 人翻了一屏：控件报位置。位置原样存下，这本书成了最近读的，家上的卡跟着变。
+    let before_pages = pages().len();
+    let end = GARDEN[1].chars().count() as u32;
+    position("124", 1, 40, 1, end);
+    with(|st| {
+        let rd = &st.saved.books[BOOK];
+        assert_eq!((rd.para, rd.ch, rd.at), (1, 40, 6));
+        assert_eq!(st.saved.last.as_deref(), Some(BOOK));
+        let f = card_now(st).fields;
+        assert_eq!(f["has_book"], "1");
+        assert_eq!((f["title"].as_str(), f["author"].as_str()), ("朝花夕拾", "鲁迅"));
+        assert_eq!(f["chapter"], "第 7 篇 · 从百草园到三味书屋");
+        assert_eq!(f["pct"], rd.pct.to_string());
+        assert_eq!(f["pct_text"], format!("读了 {}%", rd.pct));
+        assert!(f["when"].starts_with("今天 "), "{}", f["when"]);
+        assert_eq!(f["go"], "weread/reader?book=43208843");
+        assert!((50..58).contains(&rd.pct), "第 7 篇读了一半多：{}", rd.pct);
+        let r = card_recent(st);
+        assert_eq!(r.fields["n"], "4");
+        assert_eq!((r.fields["r1_title"].as_str(), r.fields["r1_author"].as_str(), r.fields["r1_note"].as_str()), ("呐喊", "鲁迅", "读了 81%"));
+        assert_eq!(r.fields["r1_go"], "weread/reader?book=100");
+        assert_eq!((r.fields["r3_title"].as_str(), r.fields["r3_note"].as_str()), ("西游记", "读完了"));
+        assert_eq!((r.fields["r4_title"].as_str(), r.fields["r4_note"].as_str()), ("儒林外史", "还没读"));
+        assert!(!r.fields.values().any(|v| v == "朝花夕拾"), "不含接着读的那一本");
+        assert!(!r.spoken.is_empty() && !card_now(st).spoken.is_empty());
+    });
+    // 百分比变了，阅读页说一次变了。交出来的位置和控件报的一样。
+    assert_eq!(pages().len(), before_pages + 1);
+    let (_, _, para, ch, ..) = long_text(&last_page()).unwrap();
+    assert_eq!((para, ch), (1, 40));
+    // 同一屏再报一次：百分比没变，不说。进度报得不勤：三十秒里只报一次。
+    position("124", 1, 40, 1, end);
+    assert_eq!(pages().len(), before_pages + 1);
+    assert_eq!(reads().len(), 1);
+    // 别的章晚到的位置不要。
+    position("2", 0, 5, 1, 0);
+    assert_eq!(with(|st| st.saved.books[BOOK].para), 1);
+    // 书架上这一本标成在读。
+    let es = entries(&page_at("shelf").unwrap());
+    assert!(es[0].mark && es[0].note.as_deref().unwrap().starts_with("在读 · "), "{:?}", es[0]);
+
+    // 重启：同一个地址交出同一个位置。断了网也行，这一章存着。
     net::test::set(|_| bail!("断网了"));
-    *STATE.lock().unwrap() = None;
-    first_page();
-    assert!(page_text().contains("第二章的正文。"));
+    restart();
+    let p = page_at(READER).unwrap();
+    let (name, _, para, ch, ..) = long_text(&p).unwrap();
+    assert_eq!((name.as_str(), para, ch), ("124", 1, 40));
+    assert!(p.state.is_normal());
+    with(|st| assert_eq!(card_now(st).fields["chapter"], "第 7 篇 · 从百草园到三味书屋"));
+}
+
+#[test]
+fn chapter_capability_moves_next_prev_and_by_id() {
+    let _g = fresh();
+    net::test::set(good_server());
+    open_the_book();
+    went();
+    let turn = |to: &str| call_cap("weread.chapter", json!({ "book": BOOK, "to": to }));
+    // 下一章：位置回到开头。这一章还没取，先在等。
+    assert_eq!(turn("next")["isError"], false);
+    assert_eq!(went(), vec![READER.to_string()]);
+    assert!(waiting(&last_page()).is_some());
+    pump();
+    let (name, paras, para, ch, title, ..) = long_text(&last_page()).unwrap();
+    assert_eq!((name.as_str(), para, ch, title.as_deref()), ("125", 0, 0, Some("父亲的病")));
+    assert_eq!(paras, ["这是「父亲的病」的第一段。", "这是第二段。"]);
+    // 上一章：位置写成比最后一段大一，控件显示最后一屏。这一章存着，不用等。
+    assert_eq!(turn("prev")["isError"], false);
+    let (name, paras, para, ch, ..) = long_text(&last_page()).unwrap();
+    assert_eq!((name.as_str(), para, ch), ("124", paras.len() as u32, 0));
+    // 控件把真的位置报回来，app 照常存。
+    position("124", 2, 30, 2, 60);
+    let (_, _, para, ch, ..) = long_text(&page_at(READER).unwrap()).unwrap();
+    assert_eq!((para, ch), (2, 30));
+    // 按编号去最后一章：没有往后。再往后是错。
+    assert_eq!(turn("129")["isError"], false);
+    pump();
+    let (name, _, para, _, title, before, after) = long_text(&last_page()).unwrap();
+    assert_eq!((name.as_str(), para, title.as_deref()), ("129", 0, Some("后记")));
+    assert!(before.is_some() && after.is_none());
+    assert_eq!(turn("next")["isError"], true);
+    // 第一章没有往前。
+    assert_eq!(turn("2")["isError"], false);
+    pump();
+    let (name, .., before, after) = long_text(&last_page()).unwrap();
+    assert_eq!(name, "2");
+    assert!(before.is_none() && after.is_some());
+    assert_eq!(turn("prev")["isError"], true);
+    assert_eq!(turn("9999")["isError"], true);
+    // 目录：每章一条，现在这一章标着，点了调同一个能力。
+    let p = page_at("toc?book=43208843").unwrap();
+    assert_eq!((p.title.as_str(), p.parent.as_deref(), p.bare), ("目录", Some(READER), false));
+    assert!(p.lines().contains(&"鲁迅 · 12 篇".to_string()), "{:?}", p.lines());
+    let es = entries(&p);
+    assert_eq!(es.len(), 12);
+    assert!(es[0].mark && es[0].note.as_deref() == Some("在读"));
+    assert!(!es[6].mark && es[6].note.is_none());
+    assert_eq!(es[6].then, Some(Do::call("weread.chapter", json!({ "book": BOOK, "to": "124" }))));
+}
+
+#[test]
+fn open_capability_finds_a_book_by_part_of_its_title() {
+    let _g = fresh();
+    net::test::set(good_server());
+    log_in_directly();
+    // 书架还没取：能力自己去取。
+    let r = call_cap("weread.open", json!({ "book": "《朝花》", "chapter": "藤野" }));
+    assert_eq!(r["isError"], false, "{r}");
+    assert_eq!(went(), vec![READER.to_string()]);
+    pump();
+    let (name, _, _, _, title, ..) = long_text(&last_page()).unwrap();
+    assert_eq!((name.as_str(), title.as_deref()), ("127", Some("藤野先生")), "目录取到以后去人要的那一章");
+    assert_eq!(call_cap("weread.open", json!({ "book": "没有的书" }))["isError"], true);
+    // 不写书名：上次读的那本。
+    position("127", 0, 0, 1, 0);
+    assert_eq!(call_cap("weread.open", json!({}))["isError"], false);
+    assert_eq!(went(), vec![READER.to_string()]);
+}
+
+#[test]
+fn no_network_makes_the_page_failed_and_asking_again_retries() {
+    let _g = fresh();
+    net::test::set(good_server());
+    log_in_directly();
+    page_at("shelf");
+    pump();
+    net::test::set(|_| bail!("断网了"));
+    assert!(waiting(&page_at(READER).unwrap()).is_some());
+    pump();
+    let p = last_page();
+    assert_eq!(p.ref_, READER);
+    assert_eq!(failed(&p), Some("没取到这本书\n设备没有连上网。连上 Wi‑Fi 以后再试。"));
+    assert_eq!((p.parent.as_deref(), p.bare), (Some("shelf"), false));
+    // 系统的「再试」是再要一次这一页：app 再去取。网好了就取到。
+    net::test::set(good_server());
+    assert!(waiting(&page_at(READER).unwrap()).is_some());
+    pump();
+    assert!(long_text(&last_page()).is_some());
+    // 书架上没有的书。
+    assert!(failed(&page_at("reader?book=nope").unwrap()).is_some());
 }
 
 #[test]
 fn expired_session_renews_once_and_goes_on() {
     let _g = fresh();
     // 服务端只认 SKEY0，手里的是过期的 SKEY1：第一次被拒，续期拿到 SKEY2，再来一次。
-    let skey = Arc::new(StdMutex::new("SKEY0".to_string()));
-    net::test::set(server(skey.clone()));
+    let paths = || -> Vec<String> { net::test::log().iter().map(|r| url_of(r).replace(BASE, "")).collect() };
+    let want = ["/web/shelf/sync", "/web/login/renewal", "/web/shelf/sync"];
+    // 页走的不等的路。
+    net::test::set(server(Arc::new(StdMutex::new("SKEY0".to_string())), false));
     log_in_directly();
-    act("refresh");
-    assert!(page_text().contains("新书"), "{}", page_text());
+    page_at("shelf");
+    pump();
+    assert_eq!(entries(&last_page()).len(), 5);
     with(|st| assert_eq!(st.saved.cookies["wr_skey"], "SKEY2"));
-    let paths: Vec<String> = net::test::log()
-        .iter()
-        .map(|r| url_of(r).replace(BASE, ""))
-        .collect();
-    assert_eq!(
-        paths,
-        ["/web/shelf/sync", "/web/login/renewal", "/web/shelf/sync"]
-    );
+    assert_eq!(paths(), want);
+    // 能力走的等的路。
+    net::test::set(server(Arc::new(StdMutex::new("SKEY0".to_string())), false));
+    let r = call_cap("weread.shelf", json!({}));
+    assert_eq!(r["isError"], false, "{r}");
+    assert_eq!(paths(), want);
 }
 
 #[test]
@@ -369,24 +607,115 @@ fn rate_limit_stops_and_tells_the_person() {
         })
     });
     log_in_directly();
-    act("refresh");
-    assert!(page_text().contains("太勤了"));
+    page_at("shelf");
+    pump();
+    assert!(failed(&last_page()).unwrap().contains("太勤了"));
+    assert_eq!(net::test::log().len(), 1);
+    // 五分钟里再要这一页：不再问服务端。
+    assert!(failed(&page_at("shelf").unwrap()).unwrap().contains("太勤了"));
+    assert!(call_cap("weread.shelf", json!({}))["isError"] == true);
     assert_eq!(net::test::log().len(), 1);
 }
 
 #[test]
 fn capabilities_are_declared_under_the_app_name() {
     let _g = fresh();
-    for spec in [Shelf.spec(), Open.spec(), Turn.spec()] {
-        assert!(spec.name.starts_with("weread."));
-    }
+    let specs = [ShelfCap.spec(), Open.spec(), ChapterCap.spec(), LoginCap.spec(), Logout.spec()];
+    assert_eq!(specs.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["weread.shelf", "weread.open", "weread.chapter", "weread.login", "weread.logout"]);
+    assert!(specs.iter().all(|s| !s.description.is_empty()));
+    assert_eq!(specs.iter().map(|s| s.page.as_deref()).collect::<Vec<_>>(), [None, None, None, Some("login"), None]);
+    assert_eq!((specs[2].risk, specs[3].risk), (Risk::Local, Risk::Local));
     // 没登录时说清楚要做什么。
     net::test::set(|_| bail!("不该联网"));
-    let e = Shelf.call(json!({})).unwrap_err().to_string();
+    let e = ShelfCap.call(json!({})).unwrap_err().to_string();
     assert!(e.contains("还没登录"));
 }
 
-/// 把几页存成 JSON，给 qingos 的 qscreen 画成图看排版（docs/weread.md「看排版」）。
+#[test]
+fn logout_forgets_everything() {
+    let _g = fresh();
+    net::test::set(good_server());
+    open_the_book();
+    position("124", 1, 0, 2, 0);
+    assert_eq!(call_cap("weread.logout", json!({}))["isError"], false);
+    assert!(host::data_read(&chapter_key(BOOK, 124)).is_none());
+    with(|st| {
+        assert!(!logged_in(st) && st.saved.shelf.is_empty() && st.saved.books.is_empty());
+        let f = card_now(st).fields;
+        assert_eq!(f.keys().collect::<Vec<_>>(), ["signed_out"]);
+        assert_eq!(card_recent(st).fields["n"], "0");
+    });
+    assert_eq!(page_at("").unwrap().ref_, "login");
+    assert!(page_at(READER).unwrap().lines().join("").contains("扫码登录"));
+}
+
+#[test]
+fn covers_are_fetched_one_at_a_time_and_only_small_jpegs_are_kept() {
+    let _g = fresh();
+    net::test::set(server(Arc::new(StdMutex::new("SKEY1".to_string())), true));
+    log_in_directly();
+    page_at("shelf");
+    pump();
+    let es = entries(&page_at("shelf").unwrap());
+    assert_eq!(es[0].image.as_deref(), Some("cover-43208843.jpg"));
+    assert!(es[1..].iter().all(|e| e.image.is_none()), "取不到的、太大的不存");
+    assert!(host::data_read("cover-43208843.jpg").is_some() && host::data_read("cover-101.jpg").is_none());
+    let covers = || net::test::log().iter().filter(|r| url_of(r).contains("/cover/")).count();
+    assert_eq!(covers(), 3);
+    // 有的不再取。取不到的这次开机不再取。
+    page_at("shelf");
+    pump();
+    assert_eq!(covers(), 3);
+    // 接着读的那一本有封面：家上的卡是图卡。
+    with(|st| assert!(matches!(card_now(st).body, CardBody::Image { .. })));
+}
+
+#[test]
+fn old_data_moves_to_per_book_positions() {
+    let _g = fresh();
+    // 旧数据：只记一本书，位置是这一章的第几个字，还有一行几个字、一屏几行。
+    let chapters: Vec<Value> = CHAPTERS.iter().enumerate().map(|(i, (uid, t))| json!({ "uid": uid, "idx": i + 1, "title": t })).collect();
+    let book = json!({ "id": BOOK, "title": "朝花夕拾", "author": "鲁迅" });
+    let first = GARDEN[0].chars().count();
+    let old = json!({
+        "cookies": { "wr_vid": "7788", "wr_skey": "SKEY1" },
+        "shelf": [book],
+        "reading": { "book": book, "chapters": chapters, "at": 6, "offset": first + 12 },
+        "cols": 17, "rows": 15, "cached": ["c-43208843-124.txt"]
+    });
+    host::data_write("state.json", &serde_json::to_vec(&old).unwrap()).unwrap();
+    host::data_write("c-43208843-124.txt", GARDEN.join("\n").as_bytes()).unwrap();
+    net::test::set(|_| bail!("断网了"));
+    restart();
+    // 字数换成段和字。
+    let (name, _, para, ch, ..) = long_text(&page_at(READER).unwrap()).unwrap();
+    assert_eq!((name.as_str(), para, ch), ("124", 1, 12));
+    with(|st| assert_eq!(card_now(st).fields["title"], "朝花夕拾"));
+    // 换不了的（字数比这一章长）落在最后一段的开头，不崩。
+    assert_eq!(locate(&GARDEN.map(String::from), 99_999), (2, 0));
+    assert_eq!(locate(&[], 5), (0, 0));
+    // 那一章没存着：照常去取，取不到报出错。
+    host::data_delete("c-43208843-124.txt").unwrap();
+    assert!(waiting(&page_at(READER).unwrap()).is_some());
+    pump();
+    assert!(failed(&last_page()).is_some());
+}
+
+#[test]
+fn last_read_time_is_written_for_people() {
+    let day = 86_400;
+    let off = 8 * 3600;
+    // 2026-11-29 22:40 北京时间。
+    let now = 1_795_910_400 + 14 * 3600 + 40 * 60;
+    assert_eq!(when_text(now, now, off), "今天 22:40");
+    assert_eq!(when_text(now - day, now, off), "昨天 22:40");
+    assert_eq!(when_text(now - 9 * day, now, off), "11月20日");
+    assert_eq!(month_day(0), (1, 1));
+    assert_eq!(month_day(59), (3, 1));
+    assert_eq!((read_note(0), read_note(81), read_note(100)), ("还没读".to_string(), "读了 81%".to_string(), "读完了".to_string()));
+}
+
+/// 把每一页和家上的卡各存一份 JSON，给系统画成图看（docs/weread.md「看排版」）。
 /// `WEREAD_DUMP=目录 cargo test -p weread dump_pages_for_layout_check`
 #[test]
 fn dump_pages_for_layout_check() {
@@ -394,91 +723,37 @@ fn dump_pages_for_layout_check() {
         return;
     };
     let _g = fresh();
-    let long = format!(
-        "<html><body><h1>第一章 开头</h1>{}</body></html>",
-        (0..30).map(|i| format!("<p>这是第{i}段。微信读书的正文在电子纸上要排得满而不挤，一行放多少个字、一页放多少行，都要在真设备上调。Kindle Paperwhite 的屏是 758 乘 1024。</p>")).collect::<String>()
-    );
-    let inner = server(Arc::new(StdMutex::new("SKEY1".to_string())));
-    net::test::set(move |req| {
-        let url = url_of(req);
-        if url.ends_with("/api/auth/getLoginUid") {
-            return Ok(net::test::json_reply(
-                json!({ "uid": "0f8fad5b-d9cb-469f-a165-70867728950e" }),
-            ));
-        }
-        if url.contains("/web/book/chapter/") {
-            let whole = proto::encode(&long);
-            let enc = &whole[32..];
-            let (a, rest) = enc.split_at(enc.len() / 3);
-            let (m, z) = rest.split_at(rest.len() / 2);
-            let part = if url.ends_with("e_0") {
-                a
-            } else if url.ends_with("e_1") {
-                m
-            } else {
-                z
-            };
-            return Ok(Reply {
-                status: 200,
-                headers: vec![],
-                body: format!(
-                    "{}{}",
-                    format!("{:x}", md5::compute(part.as_bytes())).to_uppercase(),
-                    part
-                )
-                .into_bytes(),
-            });
-        }
-        inner(req)
-    });
-    let dump = |name: &str, card: Option<Value>| {
-        let mut page = last_page();
-        page.from = "weread".into();
-        std::fs::write(
-            format!("{dir}/{name}.json"),
-            serde_json::to_vec(&json!({ "page": page, "card": card })).unwrap(),
-        )
-        .unwrap();
+    std::fs::create_dir_all(&dir).unwrap();
+    let write = |name: &str, v: Value| std::fs::write(format!("{dir}/{name}.json"), serde_json::to_vec_pretty(&v).unwrap()).unwrap();
+    let dump = |name: &str, mut page: Page| {
+        page.from = APP.into();
+        write(name, json!({ "page": page }));
     };
-    first_page();
-    dump("1-welcome", None);
-    act("login");
-    let png = qr::png(
-        &format!("{BASE}/web/confirm?uid=0f8fad5b-d9cb-469f-a165-70867728950e"),
-        8,
-        4,
-    )
-    .unwrap();
-    let card = Card::image(
-        "微信读书登录",
-        "image/png",
-        &png,
-        Some("用微信扫这个码，在手机上点确认".into()),
-        "",
-    )
-    .with_from("weread")
-    .with_ref("qr")
-    .with_actions(&[("login", "换新码")]);
-    std::fs::write(format!("{dir}/qr.png"), &png).unwrap();
-    dump("2-login", Some(serde_json::to_value(&card).unwrap()));
+    let card = |name: &str, c: Card| write(name, serde_json::to_value(c.with_from(APP)).unwrap());
+    net::test::set(login_server(Arc::new(StdMutex::new(0))));
+    with(|st| card("card-now-out", card_now(st)));
+    page_at("login");
+    timer("login_begin");
+    dump("login", last_page());
+    for _ in 0..3 {
+        timer("login");
+        pump();
+    }
+    dump("reader-waiting", page_at(READER).unwrap());
+    pump();
+    position("124", 0, 0, 2, 47);
+    dump("reader", page_at(READER).unwrap());
+    dump("shelf", page_at("shelf").unwrap());
+    dump("toc", page_at("toc?book=43208843").unwrap());
     with(|st| {
-        st.view = View::Otp {
-            note: String::new(),
-        }
+        card("card-now", card_now(st));
+        card("card-recent", card_recent(st));
     });
-    with(|st| show(st));
-    dump("3-otp", None);
-    log_in_directly();
-    with(|st| st.login = None);
-    act("refresh");
-    dump("4-shelf", None);
-    tap_item("book:43208843");
-    act("next");
-    dump("5-reader", None);
-    act("toc");
-    dump("6-toc", None);
-    act("format");
-    dump("7-format", None);
+    // 《呐喊》：断了网，取不到。
+    net::test::set(|_| bail!("断网了"));
+    page_at("reader?book=100");
+    pump();
+    dump("reader-failed", last_page());
 }
 
 /// 给假的服务端（tools/fake_server.py）出数据：书架、目录、阅读页、三章编好的分片。
@@ -494,16 +769,21 @@ fn dump_fixtures_for_fake_server() {
     w(
         "shelf.json",
         &j(json!({ "books": [
-        { "bookId": "43208843", "title": "测试用的长篇", "author": "假的服务端", "readUpdateTime": 9 },
-        { "bookId": "100", "title": "另一本书", "author": "某人", "readUpdateTime": 5 }
-    ], "bookProgress": [] })),
+        { "bookId": BOOK, "title": "测试用的长篇", "author": "假的服务端", "readUpdateTime": 9 },
+        { "bookId": "100", "title": "另一本书", "author": "某人", "readUpdateTime": 5 },
+        { "bookId": "101", "title": "读完的书", "author": "某人", "readUpdateTime": 3, "finishReading": 1 },
+        { "bookId": "102", "title": "没读的书", "author": "某人", "readUpdateTime": 0 }
+    ], "bookProgress": [
+        { "bookId": BOOK, "progress": 1, "updateTime": 9 },
+        { "bookId": "100", "progress": 81, "updateTime": 5 }
+    ] })),
     );
     let uids = [2i64, 119, 120];
     let titles = ["第一章 开头", "第二章 后来", "第三章 结尾"];
     w(
         "chapters.json",
         &j(
-            json!({ "data": [{ "bookId": "43208843", "updated": uids.iter().zip(titles).enumerate().map(|(i, (u, t))| json!({ "chapterUid": u, "chapterIdx": i + 1, "title": t })).collect::<Vec<_>>() }] }),
+            json!({ "data": [{ "bookId": BOOK, "updated": uids.iter().zip(titles).enumerate().map(|(i, (u, t))| json!({ "chapterUid": u, "chapterIdx": i + 1, "title": t })).collect::<Vec<_>>() }] }),
         ),
     );
     w(
@@ -549,32 +829,4 @@ fn dump_fixtures_for_fake_server() {
     }
     // 请求体里的 c 是散列过的章编号：给服务端一张对照表。
     w("chapter-ids.json", &j(Value::Object(map)));
-}
-
-#[test]
-fn expired_qr_tells_the_person_and_offers_a_new_one() {
-    let _g = fresh();
-    net::test::set(move |req| {
-        let url = url_of(req);
-        if url.ends_with("/api/auth/getLoginUid") {
-            return Ok(net::test::json_reply(json!({ "uid": "uid-1234" })));
-        }
-        Ok(net::test::json_reply(json!({ "succeed": false, "logicCode": "WAIT" })))
-    });
-    first_page();
-    act("login");
-    assert!(page_text().contains("用微信扫二维码"));
-    // 问服务端的那条线没有回音时，过期的定时器自己到点。
-    on_event(&json!({ "kind": "timer", "tag": "login_deadline" }));
-    let text = page_text();
-    assert!(text.contains("二维码过期了"), "{text}");
-    with(|st| assert!(st.login.is_none()));
-    // 页上有「登录」：点了出新码。
-    act("login");
-    assert!(page_text().contains("用微信扫二维码"));
-    with(|st| assert!(st.login.is_some()));
-    // 过期以后晚到的定时器不再弄坏新的一轮。
-    with(|st| st.login = None);
-    on_event(&json!({ "kind": "timer", "tag": "login_deadline" }));
-    assert!(!page_text().contains("二维码过期了"));
 }

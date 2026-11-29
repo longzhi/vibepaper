@@ -1,4 +1,4 @@
-//! 二维码画成一张 PNG。系统的图卡只认 PNG，所以这里自己编一个最小的：一位黑白，不压缩。
+//! 二维码画成一张 PNG，给登录页的图用。这里自己编一个最小的：一位黑白，不压缩。
 
 use anyhow::{anyhow, Result};
 
@@ -84,7 +84,7 @@ pub fn matrix(text: &str) -> Result<(usize, Vec<bool>)> {
     ))
 }
 
-/// 二维码的图。图是横的长条，码在正中间：系统把图卡的图拉满宽、裁上下，长条能保住整个码。
+/// 二维码的图。`scale` 是一个点画几个像素。`aspect` 是宽是高的几倍，码在正中间；登录页用 1（方的）。
 pub fn png(text: &str, scale: usize, aspect: usize) -> Result<Vec<u8>> {
     let (n, dots) = matrix(text)?;
     let quiet = 4;
