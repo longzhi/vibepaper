@@ -24,9 +24,10 @@ col = [
 
 # 在线升级（qingos 的 docs/adr/0060）：设备取 <url>/<machine>/<channel>.json，比自己新就能装。
 # 认哪把公钥：product/update-keys/ 里的。私钥在仓库外（~/.config/qing/vibepaper-ota.key）。
-# url 现在指到开发时的升级服务器（product/tether.py 借网时一起给）。定了发布放在哪以后换成 https 的地址。
+# url 和 VibePlay 同一个主机，路径是产品的名字（VibePlay 是 https://updates.korekore.ai/vibeplay）。
+# 发布要先传到那里设备才取得到：product/release.sh 现在只写到 out/releases/，还没有往上传的那一步（docs/ota.md）。
 [update]
-url = "http://qing.update"
+url = "https://updates.korekore.ai/vibepaper"
 product = "vibepaper"
 machine = "kindlepw1"
 version = "0.1.1"
