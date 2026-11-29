@@ -56,8 +56,8 @@ settings = ["wifi", "reading", "screen", "power", "apps", "system"]
 default_app = "weread"               # 这台设备平时用的 app
 
 [screen.theme]
-paper = "#ffffff"
-card = "#ffffff"
+paper = "#f4f4f1"                    # 设计稿的纸色。这块电子纸只有 16 级灰，它落在最白的那一级
+card = "#f4f4f1"
 ink = "#000000"
 ink2 = "#222222"
 accent = "#000000"
