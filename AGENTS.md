@@ -34,7 +34,7 @@ VibePaper 是一台电子纸设备，系统是 QingOS。第一台硬件是 Kindl
 
 ## 界面（2026-11-29 重做）
 
-界面照 qingos 的 ADR 0061（GUI 的概念）重做了，照的是 claude.ai 上的设计稿「VibePaper 的界面」（15 张屏）。
+界面照 qingos 的 ADR 0062（GUI 的概念）重做了，照的是 claude.ai 上的设计稿「VibePaper 的界面」（15 张屏）。
 - 做法和每一屏归谁，写在 docs/ui.md。先读它。
 - 代码在三个仓库的本地分支上，**都没有推送**：
   - qingos：`claude/gui-concepts-adr`（worktree 在 `../qingos/.claude/worktrees/gui-concepts-adr`）。

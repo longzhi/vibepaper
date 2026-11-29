@@ -27,7 +27,7 @@ app 在 `apps/weread/`。它用 Rust 写，编成 wasm。在 32 位 ARM 上由 P
 
 ## 页
 
-写法照 qingos 的 ADR 0061。系统记着前台的地址，向 app 要页。app 只凭地址和存着的数据交出那一页。
+写法照 qingos 的 ADR 0062。系统记着前台的地址，向 app 要页。app 只凭地址和存着的数据交出那一页。
 app 不记屏上现在是哪一页。页头、回、回家、翻屏的按钮、「稍等」、「再试」都由系统画。
 
 | 地址 | 页名 | 上一层 | 内容 |
@@ -138,7 +138,7 @@ app 不记屏上现在是哪一页。页头、回、回家、翻屏的按钮、�
 ## 要 qingos 的改动
 
 - `crates/qmcp/src/wasm.rs`：替 app 联网的回复里带上响应头 `headers`。续期登录时，新的 cookie 只在 Set-Cookie 里。
-- ADR 0061 的那几样：地址和向 app 要页、上一层、页的状态、图、清单、长文字和 `position` 事件、按钮调能力。
+- ADR 0062 的那几样：地址和向 app 要页、上一层、页的状态、图、清单、长文字和 `position` 事件、按钮调能力。
   SDK 这一头在 qingos-sdk 的分支 `claude/gui-concepts`。
 
 ## 怎么验
@@ -181,7 +181,7 @@ product/run.sh            # 开窗口，连真的微信读书：用手机扫窗�
 - wasm 编得出来。
 
 没验过：
-- 新的写法在 QEMU 和 Kindle 上都没跑过。它要系统这一头的 ADR 0061 先做好。
+- 新的写法在 QEMU 和 Kindle 上都没跑过。它要系统这一头的 ADR 0062 先做好。
 - 真账号下的事：书架的 `cover`、`finishReading`、`bookProgress[].progress` 这几个字段真的长什么样。
 - 往前翻到上一章时控件显示最后一屏。这要看系统的长文字控件。
 
