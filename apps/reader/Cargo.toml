@@ -1,0 +1,22 @@
+[package]
+name = "reader"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "读书：读自己传进来的书（EPUB、TXT）"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+path = "src/lib.rs"
+
+[dependencies]
+qapp = { git = "https://github.com/second-state/qingos-sdk" }
+qtypes = { git = "https://github.com/second-state/qingos-sdk" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+anyhow = "1"
+pagetext = { path = "../../crates/pagetext" }
+# EPUB 是一个 zip：只要解压，不要压缩。
+miniz_oxide = { version = "0.8", default-features = false, features = ["with-alloc"] }
+# TXT 常常不是 UTF‑8（GBK、GB18030、UTF‑16）。
+encoding_rs = "0.8"

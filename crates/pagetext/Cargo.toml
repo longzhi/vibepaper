@@ -1,0 +1,8 @@
+[package]
+name = "pagetext"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "读书的 app 共用：取正文里的段，分页"
+
+[dependencies]

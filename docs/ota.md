@@ -43,8 +43,12 @@ product/release.sh
 
 ## 现在的限制
 
-- **发布放在这台 Mac 上。** `[update] url` 是 `http://qing.update`，由借网的代理 `product/tether.py` 从 `out/releases/` 给。
-  所以现在要插着线、开着代理才能升级。定了发布放在哪（要 https）以后，改 `url`，再发一版。
+- **发布还传不上去。** `[update] url` 是 `https://updates.korekore.ai/vibepaper`（11-29 改的，和 VibePlay 同一个主机，路径是产品名）。
+  VibePlay 的 `product/release.sh` 把发布传到 R2 的桶 `korekore-updates`（令牌在 `~/.config/qing/r2-updates.env`）。
+  这个仓库的 `product/release.sh` 只写到 `out/releases/`，还没有往上传的那一步：加上以前，设备查升级查不到。
+- **开发时的那条路停了。** 11-28 验升级时 `url` 是 `http://qing.update`，由借网的代理 `product/tether.py` 从 `out/releases/` 给。
+  代理里那段还在；要再走这条路，出镜像时把 `url` 临时改回 `http://qing.update`。
+- 没有 Wi‑Fi 时设备经借网的代理出去，https 的地址也走得通（微信读书就是这样连的）。
 - **重启以后要有人从出厂系统里起它。** Kindle 开机进的是出厂系统。现在由 Mac 跑 `product/kindle-boot.sh`（它调设备上的 `boot.sh`）。
   做了「开机自己进 VibePaper」以后，让那个钩子调 `vp/boot.sh` 就行，退回的逻辑已经在里面。
 - 下载的文件先放在内存里（30 MB 左右），全对了才写槽。
