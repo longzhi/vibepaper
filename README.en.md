@@ -35,6 +35,8 @@ All kernel sources are in [kernel/](kernel/): six patches, the device tree, the 
 
 QingOS, which goes into the root file system, is not public yet. You cannot build it from this repository alone for now.
 
+Apps are written in Rust and compiled to WebAssembly. The app SDK is public: [second-state/qingos-sdk](https://github.com/second-state/qingos-sdk).
+
 App notes: [docs/weread.md](docs/weread.md), [docs/reader.md](docs/reader.md). UI notes: [docs/ui.md](docs/ui.md).
 
 ## Good to know

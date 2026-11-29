@@ -35,6 +35,8 @@ VibePaper 让老的电子纸阅读器接着用。系统是 QingOS，内核是 Li
 
 根文件系统里的 QingOS 还没有公开，现在不能只用这个仓库从源码出它。
 
+app 用 Rust 写，编成 WebAssembly。写 app 用的 SDK 是公开的：[second-state/qingos-sdk](https://github.com/second-state/qingos-sdk)。
+
 两个 app 的说明：[docs/weread.md](docs/weread.md)、[docs/reader.md](docs/reader.md)。界面的说明：[docs/ui.md](docs/ui.md)。
 
 ## 要知道的事
