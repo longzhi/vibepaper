@@ -660,11 +660,15 @@ fn rate_limit_stops_and_tells_the_person() {
 #[test]
 fn capabilities_are_declared_under_the_app_name() {
     let _g = fresh();
-    let specs = [ShelfCap.spec(), Open.spec(), ChapterCap.spec(), LoginCap.spec(), Logout.spec(), SearchCap.spec()];
-    assert_eq!(specs.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["weread.shelf", "weread.open", "weread.chapter", "weread.login", "weread.logout", "weread.search"]);
+    let specs = [ShelfCap.spec(), Open.spec(), ChapterCap.spec(), LoginCap.spec(), Logout.spec(), SearchCap.spec(), DownloadCap.spec(), UndownloadCap.spec()];
+    assert_eq!(
+        specs.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(),
+        ["weread.shelf", "weread.open", "weread.chapter", "weread.login", "weread.logout", "weread.search", "weread.download", "weread.undownload"]
+    );
     assert!(specs.iter().all(|s| !s.description.is_empty()));
-    assert_eq!(specs.iter().map(|s| s.page.as_deref()).collect::<Vec<_>>(), [None, None, None, Some("login"), None, None]);
+    assert_eq!(specs.iter().map(|s| s.page.as_deref()).collect::<Vec<_>>(), [None, None, None, Some("login"), None, None, None, None]);
     assert_eq!((specs[2].risk, specs[3].risk, specs[5].risk), (Risk::Local, Risk::Local, Risk::Remote));
+    assert_eq!((specs[6].risk, specs[7].risk), (Risk::Remote, Risk::Local));
     // 没登录时说清楚要做什么。
     net::test::set(|_| bail!("不该联网"));
     let e = ShelfCap.call(json!({})).unwrap_err().to_string();
@@ -963,6 +967,198 @@ fn a_found_book_that_is_not_on_the_shelf_opens_in_the_reader() {
     // 退出登录：记的书也删。
     assert_eq!(call_cap("weread.logout", json!({}))["isError"], false);
     with(|st| assert!(st.saved.others.is_empty() && st.search.books.is_empty()));
+}
+
+/// 阅读页交给系统的「下载」那两样：(那一行的字, 按钮的字和它调的能力)。
+fn keep_handed(p: &Page) -> (Option<String>, Option<(String, Option<Do>)>) {
+    let mut line = None;
+    let mut button = None;
+    for n in &p.handed[2..] {
+        match n {
+            Node::Progress { label, .. } => line = label.clone(),
+            Node::Button { label, then, .. } => button = Some((label.clone(), then.clone())),
+            _ => {}
+        }
+    }
+    (line, button)
+}
+
+/// 下载的定时器到了几次，每次把请求的结果都送进去。
+fn keep_ticks(n: usize) {
+    for _ in 0..n {
+        timer("keep");
+        pump();
+    }
+}
+
+fn kept_files() -> usize {
+    CHAPTERS.iter().filter(|(uid, _)| host::data_read(&chapter_key(BOOK, *uid)).is_some()).count()
+}
+
+fn reads() -> usize {
+    net::test::log().iter().filter(|r| url_of(r).ends_with("/web/book/read")).count()
+}
+
+#[test]
+fn download_keeps_every_chapter_and_the_book_reads_without_network() {
+    let _g = fresh();
+    net::test::set(good_server());
+    open_the_book();
+    // 没下载时，系统栏里有「下载整本书」。
+    let (line, button) = keep_handed(&page_at(READER).unwrap());
+    assert_eq!(line, None);
+    assert_eq!(button, Some(("下载整本书".to_string(), Some(Do::call("weread.download", json!({ "book": BOOK }))))));
+    assert_eq!(reads(), 1);
+    // 点了：开始下。读着的那一章已经有了。
+    let r = call_cap("weread.download", json!({ "book": BOOK }));
+    assert_eq!(r["isError"], false, "{r}");
+    assert_eq!(keep_handed(&page_at(READER).unwrap()).0.as_deref(), Some("在下载 1/12 篇"));
+    assert!(entries(&page_at("shelf").unwrap())[0].note.as_deref().unwrap().ends_with(" · 在下载"));
+    // 一章一章取，两章之间等定时器。
+    pump();
+    assert_eq!(kept_files(), 2);
+    keep_ticks(20);
+    assert_eq!(kept_files(), 12);
+    let (line, button) = keep_handed(&page_at(READER).unwrap());
+    assert_eq!(line.as_deref(), Some("下载了 12 篇，没网也能读"));
+    assert_eq!(button.unwrap().0, "删除下载");
+    assert!(entries(&page_at("shelf").unwrap())[0].note.as_deref().unwrap().ends_with(" · 已下载"));
+    // 下载不报进度，不换页。
+    assert_eq!(reads(), 1);
+    assert_eq!(long_text(&page_at(READER).unwrap()).unwrap().0, "124");
+    // 下完了不再取。
+    let before = net::test::log().len();
+    keep_ticks(3);
+    assert_eq!(net::test::log().len(), before);
+
+    // 断网、重启：哪一章都不用等。
+    net::test::set(|_| bail!("断网了"));
+    restart();
+    assert_eq!(call_cap("weread.chapter", json!({ "book": BOOK, "to": "129" }))["isError"], false);
+    let p = last_page();
+    assert!(p.state.is_normal());
+    assert_eq!(long_text(&p).unwrap().0, "129");
+    // 翻屏照常存位置。上报要的值取不到，不报，不出错。
+    event(json!({ "kind": "position", "page": READER, "name": "129", "para": 1, "ch": 0, "end_para": 1, "end_ch": 3 }));
+    assert_eq!(with(|st| st.saved.books[BOOK].para), 1);
+
+    // 网好了：读下载的章时取一次阅读页，把进度报上去。同一章只取一次。
+    net::test::set(good_server());
+    event(json!({ "kind": "position", "page": READER, "name": "129", "para": 1, "ch": 2, "end_para": 1, "end_ch": 5 }));
+    pump();
+    assert_eq!(reads(), 0, "这一章刚才断网时取过一次了");
+    restart();
+    event(json!({ "kind": "position", "page": READER, "name": "129", "para": 1, "ch": 2, "end_para": 1, "end_ch": 5 }));
+    pump();
+    assert_eq!(reads(), 1);
+    let pages_read: Vec<String> = net::test::log().iter().map(url_of).filter(|u| u.contains("/web/reader/")).collect();
+    assert_eq!(pages_read.len(), 1);
+
+    // 删除下载：书还在，系统栏里又是「下载整本书」。正文留着，和没下载的书一样多了才删。
+    let r = call_cap("weread.undownload", json!({ "book": "朝花夕拾" }));
+    assert_eq!(r["isError"], false, "{r}");
+    assert_eq!(keep_handed(&page_at(READER).unwrap()).1.unwrap().0, "下载整本书");
+    assert!(!entries(&page_at("shelf").unwrap())[0].note.as_deref().unwrap().contains("下载"));
+    assert_eq!(call_cap("weread.undownload", json!({ "book": BOOK }))["isError"], true);
+}
+
+#[test]
+fn download_waits_for_the_network_skips_chapters_it_cannot_get_and_lets_reading_go_first() {
+    let _g = fresh();
+    let inner = good_server();
+    let blocked = Arc::new(StdMutex::new(false));
+    let b2 = blocked.clone();
+    // 第 9 篇（琐记）读不了：像没买的章，分片回空的。
+    net::test::set(move |req: &Value| {
+        if *b2.lock().unwrap() {
+            bail!("断网了");
+        }
+        let url = url_of(req);
+        if url.ends_with("/web/book/chapter/e_0") && body_of(req)["c"].as_str() == Some(proto::e("126").as_str()) {
+            return Ok(Reply { status: 200, headers: vec![], body: b"{}".to_vec() });
+        }
+        inner(req)
+    });
+    open_the_book();
+    assert_eq!(call_cap("weread.download", json!({ "book": BOOK }))["isError"], false);
+    // 下载在取第 1 篇时，人去最后一篇：读的先取。
+    went();
+    assert_eq!(call_cap("weread.chapter", json!({ "book": BOOK, "to": "129" }))["isError"], false);
+    assert!(waiting(&last_page()).is_some());
+    pump();
+    let p = last_page();
+    assert_eq!(long_text(&p).unwrap().0, "129");
+    // 断网：停下，说为什么。
+    *blocked.lock().unwrap() = true;
+    keep_ticks(1);
+    assert_eq!(keep_handed(&page_at(READER).unwrap()).0.as_deref(), Some("没网，停在 2/12 篇"));
+    // 网好了，定时器到了接着下。读不了的那一章跳过。
+    *blocked.lock().unwrap() = false;
+    keep_ticks(20);
+    assert_eq!(keep_handed(&page_at(READER).unwrap()).0.as_deref(), Some("下载了 11 篇，1 篇取不到"));
+    assert_eq!(kept_files(), 11);
+    // 读不了的那一章，人去读时照常报出错。
+    assert_eq!(call_cap("weread.chapter", json!({ "book": BOOK, "to": "126" }))["isError"], false);
+    pump();
+    assert!(failed(&last_page()).unwrap().contains("读不了"));
+}
+
+#[test]
+fn download_stops_for_good_when_the_server_says_too_fast() {
+    let _g = fresh();
+    let inner = good_server();
+    let limited = Arc::new(StdMutex::new(false));
+    let l2 = limited.clone();
+    net::test::set(move |req: &Value| {
+        if *l2.lock().unwrap() {
+            return Ok(Reply { status: 499, headers: vec![], body: br#"{"errCode":-2014,"errMsg":"x"}"#.to_vec() });
+        }
+        inner(req)
+    });
+    open_the_book();
+    assert_eq!(call_cap("weread.download", json!({ "book": BOOK }))["isError"], false);
+    pump();
+    *limited.lock().unwrap() = true;
+    keep_ticks(1);
+    let p = page_at(READER).unwrap();
+    assert_eq!(keep_handed(&p).0.as_deref(), Some("微信读书说太勤，停在 2/12 篇"));
+    assert!(p.handed.contains(&Node::action("接着下载", "weread.download", json!({ "book": BOOK }))));
+    // 不自己再试：定时器到了也不问服务端。
+    let before = net::test::log().len();
+    keep_ticks(5);
+    assert_eq!(net::test::log().len(), before);
+    // 人点「接着下载」：五分钟过了，从停下的地方接着下。
+    *limited.lock().unwrap() = false;
+    with(|st| st.cool_until = 0);
+    assert_eq!(call_cap("weread.download", json!({ "book": BOOK }))["isError"], false);
+    pump();
+    keep_ticks(20);
+    assert_eq!(keep_handed(&page_at(READER).unwrap()).0.as_deref(), Some("下载了 12 篇，没网也能读"));
+}
+
+#[test]
+fn downloaded_chapters_are_not_dropped_with_the_old_ones() {
+    let _g = fresh();
+    net::test::set(good_server());
+    open_the_book();
+    assert_eq!(call_cap("weread.download", json!({ "book": BOOK }))["isError"], false);
+    pump();
+    keep_ticks(20);
+    // 别的书读了很多章：只删没下载的。
+    with(|st| {
+        for i in 0..(KEEP_CHAPTERS + 5) {
+            let key = chapter_key("100", i as i64);
+            host::data_write(&key, b"x").unwrap();
+            st.saved.cached.push(key);
+        }
+        evict(st);
+        assert_eq!(st.saved.cached.len(), KEEP_CHAPTERS + 12);
+    });
+    assert_eq!(kept_files(), 12);
+    // 退出登录：下载也删掉。
+    assert_eq!(call_cap("weread.logout", json!({}))["isError"], false);
+    assert_eq!(kept_files(), 0);
+    with(|st| assert!(st.saved.kept.is_empty()));
 }
 
 #[test]

@@ -57,6 +57,14 @@ const SEARCH_COUNT: usize = 20;
 /// 从搜索打开、不在书架上的书，最多记几本。多了忘掉最旧的。
 const OTHERS_MAX: usize = 20;
 
+/// 下载整本书时，两章之间停几秒。有人批量下载以后，账号的书架接口被停了几天（docs/weread-research.md 第 4 节）。
+/// 一分钟一章，比人读得还慢。一本三百章的书要五个小时。
+const KEEP_GAP: u64 = 60;
+/// 下载时没网，过几秒再试。
+const KEEP_RETRY: u64 = 60;
+/// 下载的正文一共最多多少字节。Kindle 的状态盘只有 64 MB，登录和书架也存在那里。
+const KEEP_BYTES: u64 = 32 * 1024 * 1024;
+
 const NO_NET: &str = "设备没有连上网。连上 Wi‑Fi 以后再试。";
 const TOO_FAST: &str = "微信读书说请求太勤了。过五分钟再试。";
 const EXPIRED: &str = "登录过期了，要重新扫码。";
@@ -159,9 +167,29 @@ struct Saved {
     /// 正文文件的名字，旧的在前。
     #[serde(default)]
     cached: Vec<String>,
+    /// 下载到这台设备上的书：书的编号 → 下到哪了。这些书的正文不删，没网也能读。
+    #[serde(default)]
+    kept: BTreeMap<String, Kept>,
     /// 旧数据里的那一本。读进来就迁到 `books`，不再写出去。
     #[serde(default, skip_serializing)]
     reading: Option<OldReading>,
+}
+
+/// 一本下载的书下到哪了。哪几章有正文，看 `cached` 里有没有它的文件。
+#[derive(Default, Clone, serde::Serialize, serde::Deserialize)]
+struct Kept {
+    /// 取不到的章（没买、是空的、解不出来）。不再取。
+    #[serde(default)]
+    skipped: Vec<i64>,
+    /// 下载的正文有多少字节。
+    #[serde(default)]
+    bytes: u64,
+    /// 下载为什么停了。空的是没停。
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    stopped: String,
+    /// 不再接着下（目录取不到）。人删掉下载、再点一次下载才重来。
+    #[serde(default)]
+    gave_up: bool,
 }
 
 // ───────────────────────── 内存里的状态 ─────────────────────────
@@ -224,6 +252,8 @@ struct Job {
     names: Vec<&'static str>,
     parts: Vec<String>,
     attempt: u8,
+    /// 是下载整本书的一步：取的不是现在读的那一章，取到了不报进度，不换页。
+    keep: bool,
 }
 
 /// 阅读页给的两个值，上报这一章的进度要用。
@@ -306,6 +336,8 @@ struct State {
     /// 搜索的请求的编号。回复的编号不是最新的就不要。
     search_seq: u64,
     peek: Option<Peek>,
+    /// 这次开机已经为哪一章取过上报进度要的值：(书, 章)。一章只取一次。
+    ticket_tried: Option<(String, i64)>,
 }
 
 static STATE: Mutex<Option<State>> = Mutex::new(None);
@@ -317,6 +349,10 @@ fn with<R>(f: impl FnOnce(&mut State) -> R) -> R {
             .and_then(|b| serde_json::from_slice(&b).ok())
             .unwrap_or_default();
         migrate(&mut saved);
+        // 上次没下完的书：起来以后接着下。
+        if !saved.kept.is_empty() {
+            host::after(10, "keep");
+        }
         State {
             saved,
             login: LoginState::Idle,
@@ -340,6 +376,7 @@ fn with<R>(f: impl FnOnce(&mut State) -> R) -> R {
             search_wait: None,
             search_seq: 0,
             peek: None,
+            ticket_tried: None,
         }
     });
     f(st)
@@ -795,6 +832,8 @@ fn deliver(st: &mut State, tag: &str, res: Result<Reply>) {
         shelf_reply(st, res);
     } else if let Some(seq) = tag.strip_prefix("job:") {
         job_reply(st, seq.parse().unwrap_or(0), res);
+    } else if let Some(rest) = tag.strip_prefix("ticket:") {
+        ticket_reply(st, rest, res);
     } else if let Some(id) = tag.strip_prefix("progress:") {
         if let Ok(r) = res {
             if apply_progress(st, id, &r) {
@@ -1283,6 +1322,7 @@ fn job_begin(st: &mut State, book: Book) -> Result<()> {
         names: vec![],
         parts: vec![],
         attempt: 0,
+        keep: false,
     };
     if has_catalog {
         enter_text(st, &mut job)?;
@@ -1365,6 +1405,10 @@ fn job_send(st: &mut State) -> Result<()> {
 
 fn job_fail(st: &mut State, e: anyhow::Error) {
     let Some(job) = st.job.take() else { return };
+    if job.keep {
+        return keep_fail(st, &job, e);
+    }
+    keep_later(st, KEEP_GAP);
     st.errors
         .insert(format!("book:{}", job.book.id), e.to_string());
     qapp::changed(&reader_addr(&job.book.id));
@@ -1398,7 +1442,20 @@ fn job_reply(st: &mut State, seq: u64, res: Result<Reply>) {
                 };
                 save(st);
                 qapp::changed(&toc_addr(&id));
-                if is_mp(&id) || wanted {
+                if job.keep {
+                    // 下载：目录有了，取第一章还没有的。都有了就下完了。
+                    match keep_uid(st, &id) {
+                        Some(uid) => {
+                            job.uid = uid;
+                            job.step = Step::Text;
+                        }
+                        None => {
+                            st.job = None;
+                            keep_settled(st, &id);
+                            return Ok(true);
+                        }
+                    }
+                } else if is_mp(&id) || wanted {
                     enter_text(st, &mut job)?;
                 } else {
                     job.step = Step::Progress;
@@ -1493,14 +1550,32 @@ fn job_reply(st: &mut State, seq: u64, res: Result<Reply>) {
 fn job_done(st: &mut State, job: &Job, paras: &[String]) {
     let id = &job.book.id;
     let key = chapter_key(id, job.uid);
-    let _ = host::data_write(&key, paras.join("\n").as_bytes());
+    let text = paras.join("\n");
+    if host::data_write(&key, text.as_bytes()).is_err() {
+        // 盘满了。下载的话停下来，读的话照常报错。
+        let e = anyhow!("存不下了。这台设备上的地方满了。");
+        st.job = Some(job.clone());
+        return job_fail(st, e);
+    }
+    if !st.saved.cached.contains(&key) {
+        if let Some(k) = st.saved.kept.get_mut(id) {
+            k.bytes += text.len() as u64;
+        }
+    }
     st.saved.cached.retain(|k| k != &key);
     st.saved.cached.push(key);
-    while st.saved.cached.len() > KEEP_CHAPTERS {
-        let old = st.saved.cached.remove(0);
-        let _ = host::data_delete(&old);
-    }
+    evict(st);
     save(st);
+    if job.keep {
+        st.job = None;
+        if let Some(k) = st.saved.kept.get_mut(id) {
+            k.stopped.clear();
+        }
+        // 阅读页的系统栏里有下到哪了。人在等的正好是这一章，也换上。
+        qapp::changed(&reader_addr(id));
+        keep_settled(st, id);
+        return;
+    }
     // 公众号不报进度：没有阅读页给的值。
     st.ticket = (!job.psvts.is_empty()).then(|| Ticket {
         book: id.clone(),
@@ -1513,6 +1588,210 @@ fn job_done(st: &mut State, job: &Job, paras: &[String]) {
     st.last_report = 0;
     report(st, id, true);
     qapp::changed(&reader_addr(id));
+    // 读的这一章取完了：下载在等着的话，接着下。
+    keep_later(st, KEEP_GAP);
+}
+
+// ───────────────────────── 下载整本书（没网也能读） ─────────────────────────
+
+/// 一本书的正文文件名的开头。
+fn chapter_prefix(book: &str) -> String {
+    format!("c-{}-", safe(book))
+}
+
+/// 正文多了删最旧的。下载的书的正文不算、不删。
+fn evict(st: &mut State) {
+    let kept: Vec<String> = st.saved.kept.keys().map(|id| chapter_prefix(id)).collect();
+    let loose = |k: &String| !kept.iter().any(|p| k.starts_with(p.as_str()));
+    let mut n = st.saved.cached.iter().filter(|k| loose(k)).count();
+    while n > KEEP_CHAPTERS {
+        let Some(i) = st.saved.cached.iter().position(&loose) else { break };
+        let old = st.saved.cached.remove(i);
+        let _ = host::data_delete(&old);
+        n -= 1;
+    }
+}
+
+/// 一本下载的书：(一共几章, 有正文的几章, 取不到的几章)。没下载是 None。
+fn kept_count(st: &State, id: &str) -> Option<(usize, usize, usize)> {
+    let k = st.saved.kept.get(id)?;
+    let chapters = st.saved.books.get(id).map(|rd| rd.chapters.as_slice()).unwrap_or(&[]);
+    let have = chapters
+        .iter()
+        .filter(|c| !k.skipped.contains(&c.uid) && st.saved.cached.contains(&chapter_key(id, c.uid)))
+        .count();
+    Some((chapters.len(), have, k.skipped.len()))
+}
+
+/// 这本书下完了：每一章有正文，或者取不到。
+fn kept_done(st: &State, id: &str) -> bool {
+    matches!(kept_count(st, id), Some((n, have, skip)) if n > 0 && have + skip >= n)
+}
+
+/// 下载的这本书里，下一章要取的。
+fn keep_uid(st: &State, id: &str) -> Option<i64> {
+    let k = st.saved.kept.get(id)?;
+    let rd = st.saved.books.get(id)?;
+    rd.chapters
+        .iter()
+        .find(|c| !k.skipped.contains(&c.uid) && !st.saved.cached.contains(&chapter_key(id, c.uid)))
+        .map(|c| c.uid)
+}
+
+/// 过几秒接着下。没有要下的就不定。
+fn keep_later(st: &State, secs: u64) {
+    let any = st.saved.kept.iter().any(|(id, k)| !k.gave_up && !kept_done(st, id));
+    if any {
+        host::after(secs, "keep");
+    }
+}
+
+/// 下载的一步做完了：下完了说一声，没下完过几秒取下一章。
+fn keep_settled(st: &mut State, id: &str) {
+    save(st);
+    if kept_done(st, id) {
+        qapp::changed("shelf");
+        qapp::changed(&reader_addr(id));
+    }
+    keep_later(st, KEEP_GAP);
+}
+
+/// 取下一章。人在读的那一章优先：正在取它时不动。一次只下一本，照点下载的先后。
+fn keep_next(st: &mut State) {
+    if st.job.is_some() || !logged_in(st) {
+        return;
+    }
+    if now() < st.cool_until {
+        // 读书时微信读书说过太勤：下载都停下，等人点「接着下载」。
+        for k in st.saved.kept.values_mut().filter(|k| !k.gave_up) {
+            k.stopped = "太勤".into();
+            k.gave_up = true;
+        }
+        save(st);
+        return;
+    }
+    let next = st.saved.kept.iter().find_map(|(id, k)| {
+        if k.gave_up || kept_done(st, id) {
+            return None;
+        }
+        let has_catalog = st.saved.books.get(id).is_some_and(|rd| !rd.chapters.is_empty());
+        match has_catalog {
+            false => Some((id.clone(), None)),
+            true => keep_uid(st, id).map(|u| (id.clone(), Some(u))),
+        }
+    });
+    let Some((id, uid)) = next else { return };
+    let Some(book) = book_of(st, &id) else {
+        // 书架上没有这本书了：不再下它。
+        st.saved.kept.remove(&id);
+        evict(st);
+        save(st);
+        return keep_next(st);
+    };
+    st.pending.retain(|k, _| !k.starts_with("job:"));
+    st.job_seq += 1;
+    st.job = Some(Job {
+        seq: st.job_seq,
+        book,
+        step: if uid.is_some() { Step::Text } else { Step::Catalog },
+        uid: uid.unwrap_or(0),
+        psvts: String::new(),
+        token: String::new(),
+        names: vec![],
+        parts: vec![],
+        attempt: 0,
+        keep: true,
+    });
+    if let Err(e) = job_send(st) {
+        job_fail(st, e);
+    }
+}
+
+/// 下载的一步没做成。没网、太勤：停下，过一会儿再试。这一章取不到：跳过它。目录取不到：不再下这本。
+fn keep_fail(st: &mut State, job: &Job, e: anyhow::Error) {
+    let id = job.book.id.clone();
+    let why = e.to_string();
+    let Some(k) = st.saved.kept.get_mut(&id) else { return };
+    if why == NO_NET {
+        k.stopped = "没网".into();
+        host::after(KEEP_RETRY, "keep");
+    } else if why == TOO_FAST {
+        // 不过一会儿再试：被停的账号再试只会停得更久。人点「接着下载」才接着。
+        k.stopped = "太勤".into();
+        k.gave_up = true;
+    } else if why == EXPIRED || why == "还没登录" {
+        k.stopped = "要登录".into();
+    } else if job.step == Step::Catalog {
+        k.stopped = "取不到目录".into();
+        k.gave_up = true;
+    } else if why.starts_with("存不下了") {
+        k.stopped = "满了".into();
+        k.gave_up = true;
+    } else {
+        k.skipped.push(job.uid);
+        k.stopped.clear();
+        host::log(&format!("下载时跳过一章：{why}"));
+        return keep_settled(st, &id);
+    }
+    save(st);
+    qapp::changed(&reader_addr(&id));
+}
+
+/// 阅读页交给系统的那一行：下到哪了。
+fn keep_label(st: &State, id: &str) -> Option<(f32, String)> {
+    let (n, have, skip) = kept_count(st, id)?;
+    let k = &st.saved.kept[id];
+    let value = if n == 0 { 0.0 } else { (have + skip) as f32 / n as f32 };
+    let label = if n > 0 && have + skip >= n {
+        if skip > 0 {
+            format!("下载了 {have} 篇，{skip} 篇取不到")
+        } else {
+            format!("下载了 {have} 篇，没网也能读")
+        }
+    } else {
+        let at = if n == 0 { String::new() } else { format!(" {have}/{n} 篇") };
+        match k.stopped.as_str() {
+            "" => format!("在下载{at}"),
+            "没网" => format!("没网，停在{at}"),
+            "太勤" => format!("微信读书说太勤，停在{at}"),
+            "要登录" => format!("登录以后接着下{at}"),
+            "满了" => format!("地方满了，停在{at}"),
+            _ => format!("下载停了：{}", k.stopped),
+        }
+    };
+    Some((value, label))
+}
+
+/// 上报进度要阅读页给的两个值。正文是从下载的文件读的，就没有这两个值：联网取一次阅读页。
+/// 一章只取一次。没网就算了，不报。
+fn ticket_fetch(st: &mut State, id: &str, uid: i64) {
+    if is_mp(id) || st.ticket.as_ref().is_some_and(|t| t.book == id && t.uid == uid) {
+        return;
+    }
+    let want = Some((id.to_string(), uid));
+    if st.ticket_tried == want {
+        return;
+    }
+    st.ticket_tried = want;
+    let url = reader_url(id, uid);
+    let _ = start(st, &format!("ticket:{uid}:{id}"), "GET", &url[BASE.len()..], None, &format!("{BASE}/"));
+}
+
+/// 阅读页回来了：记下两个值，报一次进度。
+fn ticket_reply(st: &mut State, rest: &str, res: Result<Reply>) {
+    let Some((uid, id)) = rest.split_once(':') else { return };
+    let Ok(uid) = uid.parse::<i64>() else { return };
+    let Ok(r) = res else { return };
+    let html = r.text();
+    let Some(psvts) = page_value(&html, "psvts") else { return };
+    st.ticket = Some(Ticket {
+        book: id.to_string(),
+        uid,
+        psvts,
+        token: page_value(&html, "token").unwrap_or_default(),
+    });
+    st.last_report = 0;
+    report(st, id, true);
 }
 
 /// 把进度报回去。不等结果。
@@ -1621,6 +1900,7 @@ fn on_position(st: &mut State, page: &str, name: &str, at: (u32, u32), end: (u32
     rd.when = now();
     st.saved.last = Some(id.clone());
     save(st);
+    ticket_fetch(st, &id, ch.uid);
     report(st, &id, false);
     push_cards(st);
     // 页脚的百分比变了才说。电子纸刷一次很慢。
@@ -1890,6 +2170,8 @@ fn logout(st: &mut State) {
     for k in std::mem::take(&mut st.saved.cached) {
         let _ = host::data_delete(&k);
     }
+    st.saved.kept.clear();
+    st.ticket_tried = None;
     for k in std::mem::take(&mut st.covers) {
         let _ = host::data_delete(&k);
     }
@@ -1983,6 +2265,17 @@ fn login_page(st: &mut State) -> Page {
 
 /// 书架上一本书旁边的短字。
 fn shelf_note(st: &State, b: &Book) -> String {
+    let note = read_state(st, b);
+    if kept_done(st, &b.id) {
+        format!("{note} · 已下载")
+    } else if st.saved.kept.contains_key(&b.id) {
+        format!("{note} · 在下载")
+    } else {
+        note
+    }
+}
+
+fn read_state(st: &State, b: &Book) -> String {
     let p = pct_of(st, b);
     if p >= 100 {
         "读完了".into()
@@ -2062,7 +2355,8 @@ fn reader_page(st: &mut State, a: &Address) -> Page {
         if let Some(e) = st.errors.remove(&err_key) {
             return Page::failed(&book.title, format!("没取到这本书\n{e}")).with_parent("shelf");
         }
-        let busy = st.job.as_ref().is_some_and(|j| j.book.id == id);
+        // 正在下载的那一步不算：它取的是别的章。读的这一章先取，下载等它。
+        let busy = st.job.as_ref().is_some_and(|j| j.book.id == id && !j.keep);
         if !busy {
             if let Err(e) = job_begin(st, book.clone()) {
                 return Page::failed(&book.title, format!("没取到这本书\n{e}")).with_parent("shelf");
@@ -2097,13 +2391,26 @@ fn reader_page(st: &mut State, a: &Address) -> Page {
         Node::fill(),
         Node::text(format!("{}%", rd.pct)).size(Size::Small).tone(Tone::Soft),
     ]);
+    let mut hand = vec![
+        Node::link("目录", toc_addr(&id)),
+        Node::progress(rd.pct as f32 / 100.0).label(format!("{}，共 {n} 篇", nth(rd.at))),
+    ];
+    // 下载整本书：下完了没网也能读。公众号的文章不下。
+    match keep_label(st, &id) {
+        Some((value, label)) => {
+            hand.push(Node::progress(value).label(label));
+            if st.saved.kept.get(&id).is_some_and(|k| k.gave_up) {
+                hand.push(Node::action("接着下载", "weread.download", json!({ "book": id })));
+            }
+            hand.push(Node::action("删除下载", "weread.undownload", json!({ "book": id })));
+        }
+        None if !is_mp(&id) => hand.push(Node::action("下载整本书", "weread.download", json!({ "book": id }))),
+        None => {}
+    }
     Page::new("", &book.title, Node::col(vec![text, foot]).gap(Gap::None))
         .with_parent("shelf")
         .bare()
-        .hand(vec![
-            Node::link("目录", toc_addr(&id)),
-            Node::progress(rd.pct as f32 / 100.0).label(format!("{}，共 {n} 篇", nth(rd.at))),
-        ])
+        .hand(hand)
         .with_spoken(format!("《{}》，{}，读了 {}%。", book.title, ch.title, rd.pct))
 }
 
@@ -2481,6 +2788,7 @@ fn on_event(v: &Value) {
                 }
             }
             Some("timer") if tag == "login_deadline" => login_expired(st),
+            Some("timer") if tag == "keep" => keep_next(st),
             Some("http") => on_http(st, tag, Reply::parse(v)),
             Some("position") => {
                 if let Event::Position { page, name, para, ch, end_para, end_ch } = Event::parse(v) {
@@ -2715,6 +3023,96 @@ impl Capability for ChapterCap {
     }
 }
 
+/// 能力里的 `book`：书的编号，或书架上一本书完整的书名。
+fn book_arg(st: &State, args: &Value) -> Result<Book> {
+    let want = args["book"].as_str().unwrap_or("").trim().trim_matches(['《', '》']).to_string();
+    book_of(st, &want)
+        .or_else(|| st.saved.shelf.iter().find(|b| b.title == want).cloned())
+        .ok_or_else(|| anyhow!("书架上没有这本书。"))
+}
+
+struct DownloadCap;
+impl Capability for DownloadCap {
+    fn spec(&self) -> ToolSpec {
+        ToolSpec::new(
+            "weread.download",
+            "把微信读书里的一本书整本下载到这台设备上，没网也能读",
+            json!({ "type": "object", "required": ["book"], "properties": {
+                "book": { "type": "string", "description": "书的编号，或书架上完整的书名" }
+            } }),
+        )
+        .risk(Risk::Remote)
+        .preview("把《{book}》下载到这台设备上")
+        .intent("下载 {book:text}")
+    }
+    fn call(&self, args: Value) -> Result<Outcome> {
+        with(|st| {
+            if !logged_in(st) {
+                bail!("微信读书还没登录。");
+            }
+            let book = book_arg(st, &args)?;
+            if is_mp(&book.id) {
+                bail!("公众号的文章不能下载。");
+            }
+            let used: u64 = st.saved.kept.values().map(|k| k.bytes).sum();
+            if !st.saved.kept.contains_key(&book.id) && used >= KEEP_BYTES {
+                bail!("这台设备上下载的书太多了。先删掉一本书的下载。");
+            }
+            // 停了的（太勤、目录取不到、满了）：人再点一次，从停下的地方接着下。
+            let k = st.saved.kept.entry(book.id.clone()).or_default();
+            k.gave_up = false;
+            k.stopped.clear();
+            save(st);
+            keep_next(st);
+            qapp::changed(&reader_addr(&book.id));
+            qapp::changed("shelf");
+            Ok(Outcome::silent(
+                json!({ "book": book.title, "id": book.id }),
+                format!("在下载《{}》。下完了没网也能读。", book.title),
+                Effect::None,
+            ))
+        })
+    }
+}
+
+struct UndownloadCap;
+impl Capability for UndownloadCap {
+    fn spec(&self) -> ToolSpec {
+        ToolSpec::new(
+            "weread.undownload",
+            "删除一本书在这台设备上的下载，腾出地方。书还在书架上，联网还能读",
+            json!({ "type": "object", "required": ["book"], "properties": {
+                "book": { "type": "string", "description": "书的编号，或书架上完整的书名" }
+            } }),
+        )
+        .risk(Risk::Local)
+        .preview("删除《{book}》的下载")
+    }
+    fn call(&self, args: Value) -> Result<Outcome> {
+        with(|st| {
+            let book = book_arg(st, &args)?;
+            if st.saved.kept.remove(&book.id).is_none() {
+                bail!("《{}》没有下载。", book.title);
+            }
+            // 正在下它：停下。
+            if st.job.as_ref().is_some_and(|j| j.keep && j.book.id == book.id) {
+                st.job = None;
+                st.pending.retain(|k, _| !k.starts_with("job:"));
+                keep_later(st, KEEP_GAP);
+            }
+            evict(st);
+            save(st);
+            qapp::changed(&reader_addr(&book.id));
+            qapp::changed("shelf");
+            Ok(Outcome::silent(
+                json!({ "book": book.title, "id": book.id }),
+                format!("删除了《{}》的下载。", book.title),
+                Effect::None,
+            ))
+        })
+    }
+}
+
 struct LoginCap;
 impl Capability for LoginCap {
     fn spec(&self) -> ToolSpec {
@@ -2766,6 +3164,8 @@ qapp::main!(|app| {
     app.add(Open);
     app.add(SearchCap);
     app.add(ChapterCap);
+    app.add(DownloadCap);
+    app.add(UndownloadCap);
     app.add(LoginCap);
     app.add(Logout);
     app.page("login", |_| with(login_page));
