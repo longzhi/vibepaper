@@ -87,6 +87,7 @@ card_look = "flat"
 shadow = 0
 radius = 0
 radius_small = 0
+radius_button = 0
 lo = "#dcdcd6"
 hi = "#ffffff"
 line = "#8a8a84"
