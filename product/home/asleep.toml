@@ -10,6 +10,7 @@ border = ["ink", 2]
 [[item]]
 at = [211, 136, 336, 320]
 text = "{now.title}"
+when = "{now.has_book}"
 font = "serif"
 size = 64
 weight = 700
@@ -18,21 +19,25 @@ lines = 4
 [[item]]
 at = [211, 580, 336, 32]
 text = "{now.author}"
+when = "{now.has_book}"
 size = 24
 [[item]]
 at = [179, 96, 400, 560]
 image = "{now}"
+when = "{now.has_book}"
 border = ["ink", 2]
 
 [[item]]
 at = [40, 700, 678, 32]
 text = "{now.chapter}"
+when = "{now.has_book}"
 size = 24
 align = "center"
 lines = 1
 [[item]]
 at = [40, 742, 678, 28]
 text = "{now.pct_text}"
+when = "{now.has_book}"
 size = 20
 color = "ink2"
 align = "center"
