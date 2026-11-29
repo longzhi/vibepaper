@@ -5,6 +5,23 @@
 [[image.app]]
 path = "../apps/weread"
 
+# 读书：读自己传进来的书（EPUB、TXT）。预装，不是家上默认的那个。
+[[image.app]]
+path = "../apps/reader"
+
+# 家的版面（qingos 的 docs/adr/0008）：钟、日期，下面两个按钮。微信读书在前，是默认的；读书在它下面。
+# 不写这一段的话，家用第一个带 [layout] 的 app 的版面，只有一个按钮，另一个 app 从家上进不去。
+[screen.layout]
+slots = ["sys:clock", "sys:date-full", "weread:main", "reader:main"]
+
+[screen.layout.grid]
+col = [
+  { slot = 1, look = "plain", scale = 2.0 },
+  { slot = 2, look = "plain" },
+  { slot = 3, look = "button", label = "微信读书", icon = "list" },
+  { slot = 4, look = "button", label = "读书", icon = "list" },
+]
+
 # 在线升级（qingos 的 docs/adr/0060）：设备取 <url>/<machine>/<channel>.json，比自己新就能装。
 # 认哪把公钥：product/update-keys/ 里的。私钥在仓库外（~/.config/qing/vibepaper-ota.key）。
 # url 现在指到开发时的升级服务器（product/tether.py 借网时一起给）。定了发布放在哪以后换成 https 的地址。

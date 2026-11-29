@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["apps/weread"]
+members = ["apps/weread", "apps/reader", "crates/pagetext"]
 
 [profile.release]
 opt-level = "s"
