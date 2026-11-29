@@ -65,13 +65,13 @@ product/shots.sh      # 开发机上把每一屏画成图，在 out/shots/。几
 
 ## 怎么出镜像
 
-SDK 的改动在本地分支上，没有合进 main。出镜像要让容器里的 cargo 用本地的 SDK：
+```sh
+product/build.sh          # 机型 qemu
+product/pack-kindle.sh    # 真设备
+```
 
-1. 在三个仓库的上一层放 `.cargo/config.toml`，写 `[patch."https://github.com/second-state/qingos-sdk"]`，指到本地的 `qingos-sdk`（qingos 的 AGENTS.md「坑」里说的做法）。
-2. `QINGOS=<qingos 的那个 worktree> QING_MOUNT="<放 .cargo 的目录> <qingos-sdk 的目录>" product/build.sh`
-3. 出完把那份 `.cargo/config.toml` 删掉。它对这一层下面所有的仓库都生效。
-
-SDK 合进 main、qingos 钉到新的提交以后，不用这三步。
+SDK 的改动合进 main 了（qingos-sdk 的 PR 7），锁文件钉着那个提交。
+要在本机一起改 SDK 时，照 qingos 的 AGENTS.md「坑」里说的做法，在上一层放 `.cargo/config.toml` 指到本地的 SDK，出完删掉。
 
 ## 和设计稿不一样的地方
 
