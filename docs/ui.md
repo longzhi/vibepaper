@@ -132,6 +132,7 @@ ADR 0062 第 16 条：电子纸翻屏，液晶触摸屏才滚动。所以这台�
   | app、集市 | 对。集市写「集市还没有开」 |
   | 系统和升级 | 改过以后对。「构建」只在开发者模式下有。「模型」那一行没有了 |
   | 读书 app 的四页 | 对 |
+  | 关了机的屏（11-30） | 对。拔了 USB 线点关机，断电以后屏上留着白底的「已关机」，dragon 看过。原来是全黑：内核开着 DRM 的 fbdev 模拟，QingOS 退出时它把自己那块全黑的帧缓冲画回屏上，盖掉了「已关机」。关掉 `CONFIG_DRM_FBDEV_EMULATION` 就好了（qingos 的分支 `claude/paper-list-pages`，`image/board/kindlepw1/kernel.config`） |
   | 微信读书的搜索（11-29 晚） | 用屏上的键盘打「santi」，搜到 260 本，是真的服务端回的。键盘的退格键原来是空的（字体里没有「⌫」），改成画的图标（qingos 的分支 `claude/paper-list-pages`），真机上看过了，对 |
 
 - 集市：VibePaper 还没有集市。入口留着，点进去写「集市还没有开」。QEMU 里对着假集市验过清单和装。
