@@ -35,11 +35,30 @@ consoleblank=0 rootwait ro ip=off root=/dev/mmcblk0p1 quiet eink=fslepdc video=m
 
 | 分区 | 起始扇区 | 大小 | 内容 |
 |---|---|---|---|
-| 分区以前 | 0 | 32 MB | 引导程序和内核在这一段（还没拆开看） |
+| 分区以前 | 0 | 32 MB | 两个出厂内核在这一段，见下面「引导」 |
 | `mmcblk0p1` | 65536 | 350 MB | 出厂系统，ext3，只读挂载 |
-| `mmcblk0p2` | 782336 | 64 MB | 没挂载。多半是 diags，没核对 |
+| `mmcblk0p2` | 782336 | 64 MB | 没挂载。ext 的文件系统，用了 26 MB。多半是诊断系统，没挂开看 |
 | `mmcblk0p3` | 913408 | 64 MB | `/var/local`，ext3。波形文件在这里 |
 | `mmcblk0p4` | 1044480 | 1366 MB | 用户盘，FAT32。插 USB 时看到的就是它 |
+
+## 引导
+
+2026-11-30 从备份里只读地查的，没动设备。备份在仓库外。
+
+- 引导程序是 U-Boot 2009.08-lab126，在 eMMC 的启动分区（Linux 里的 `mmcblk0boot0`）。`mmcblk0boot1` 是空的。
+- 第一段的头里没有签名（CSF 是 0）。启动内核时只算 uImage 的校验和。fastboot 的 `getvar secure` 写死回 `no`。所以它不验内核的签名。
+- 内核有两个位置，都在用户区里、分区以前，都是 uImage，各 4.4 MB，都是 `Linux-2.6.31-rt11-lab126`：
+
+  | 位置 | 引导程序怎么起 |
+  |---|---|
+  | `0x41000` | 正常的内核，`bootm 0x41000` |
+  | `0xE41000` | 诊断的内核，`bootcmd_diags=bootm 0xE41000`。到下一段数据有 14 MB |
+
+- 选哪个看一个变量 `bootmode`，存在 `mmcblk0boot0` 的 `0x3f000` 到 `0x41000`（序列号也在这一段）。现在的值是 `main`。
+  认的值：`main`、`diags`、`fastboot`、`factory`、`reset`。日志里的「BOOTMODE OVERRIDE」只是说这个变量盖掉了默认的命令。
+- **引导程序没有自动退回**：没有按键、没有计数。内核起不来，看门狗复位以后它照 `bootmode` 再起同一个。`failbootcmd=panic`。
+  所以 `bootmode` 指着一个起不来的内核时，只能从串口（115200，1.8 V，自动启动前有 1 秒可以打断）改回来。
+- 引导程序里有 fastboot（走 USB）。要 `bootmode=fastboot` 才进，所以它救不了「内核起不来」的情况。
 
 ## 电子纸的波形文件
 
@@ -55,8 +74,7 @@ consoleblank=0 rootwait ro ip=off root=/dev/mmcblk0p1 quiet eink=fslepdc video=m
 
 ## 还没核对的
 
-- 引导程序是什么，有没有 fastboot。要看 eMMC 前 32 MB。
-- `mmcblk0p2` 里是不是 diags。
+- `mmcblk0p2` 里是不是诊断系统（要挂开看）。主线内核从 U-Boot 冷启动行不行（现在只从出厂内核 kexec 起过）。
 - `papyrus` 具体是哪个型号的芯片。
 - 前光用哪一路 PWM。
 - 内核日志的开机部分。读的时候环形缓冲已经被温度的消息占满。
