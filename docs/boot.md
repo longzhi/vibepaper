@@ -25,7 +25,7 @@ product/kindle-boot.sh --files   # 先重传 out/kindlepw1 里的内核和根文
 - 想留在出厂系统：在用户盘上建一个空文件 `vp/STAY`。
 - QingOS 连着 6 次起不来（两个槽各 3 次），设备也留在出厂系统。这时跑一次 `product/kindle-boot.sh`，或者把 `vp/boot.env` 里两个次数改回 3。
 - 关掉：删 `usbnet/bin/emergency.sh`。
-- 钩子的输出在 `vp/auto.log`。
+- 钩子的记录在 `vp/auto.log`。没跳时设备可能停在 U 盘模式，在电脑上能直接读它。
 - 还没有：QingOS 里「回 Kindle 系统」的入口；上电直接进 QingOS（要写 eMMC 的内核分区，没做）。
 
 ## 文件
