@@ -3,10 +3,10 @@
 name        = "reader"
 title       = "读书"
 version     = "0.1.0"
-description = "读自己传进来的书：EPUB、TXT。书架、目录、读，记着读到哪"
+description = "读自己传进来的书：EPUB、TXT、MOBI、AZW3。书架、目录、读，记着读到哪"
 command     = "bin/reader.cwasm"
 network     = false
 # 收书的时候整本在内存里：书的文件、解开的一章、分好的段。
 memory_mb   = 96
 # 收人传来的哪几种文件（qingos 的 ADR 0061）。
-files       = ["epub", "txt"]
+files       = ["epub", "txt", "mobi", "azw3", "azw", "prc"]

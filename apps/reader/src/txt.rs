@@ -101,6 +101,16 @@ pub struct Feed {
 }
 
 impl Feed {
+    /// 不从字节解，直接一段一段喂（[`Feed::line`]）：别的格式里没有目录、没分节的书用它分章。喂完调 [`Feed::end`]。
+    pub fn lines() -> Feed {
+        Feed::new(&[])
+    }
+
+    /// 喂完了：攒着的最后一章交出去。
+    pub fn end(&mut self, out: &mut Vec<(String, Vec<String>)>) {
+        self.emit(false, out);
+    }
+
     pub fn new(bytes: &[u8]) -> Feed {
         Feed { decoder: sniff(bytes).new_decoder_with_bom_removal(), at: 0, carry: String::new(), title: String::new(), cur: vec![], chars: 0, parts: 0, volume: false, any_heading: false }
     }
@@ -125,7 +135,7 @@ impl Feed {
         self.chars = 0;
     }
 
-    fn line(&mut self, l: &str, out: &mut Vec<(String, Vec<String>)>) {
+    pub fn line(&mut self, l: &str, out: &mut Vec<(String, Vec<String>)>) {
         let l = l.trim_matches(|c: char| c.is_whitespace() || c == '\u{3000}' || c == '\u{feff}');
         if l.is_empty() {
             return;

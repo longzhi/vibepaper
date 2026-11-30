@@ -5,7 +5,7 @@
 [[image.app]]
 path = "../apps/weread"
 
-# 读书：读自己传进来的书（EPUB、TXT）。预装，不是默认的那个。从「设置 → app」进。
+# 读书：读自己传进来的书（EPUB、TXT、MOBI、AZW3）。预装，不是默认的那个。从「设置 → app」进。
 [[image.app]]
 path = "../apps/reader"
 

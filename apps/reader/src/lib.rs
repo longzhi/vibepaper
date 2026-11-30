@@ -1,4 +1,4 @@
-//! 读书：读自己传进来的书（EPUB、TXT）。书从控制台传（qingos 的 ADR 0061），不联网。
+//! 读书：读自己传进来的书（EPUB、TXT、MOBI、AZW3）。书从控制台传（qingos 的 ADR 0061），不联网。
 //!
 //! 界面照 qingos 的 ADR 0062 写，和微信读书（apps/weread）的做法一样：
 //! - 三页：`shelf`（书架）、`reader?book=<编号>`（读）、`toc?book=<编号>`（目录）。
@@ -16,6 +16,7 @@
 //! 章的编号是给人和 agent 看的：从 1 数起，第 3 章的编号是 `3`。
 
 mod epub;
+mod mobi;
 mod txt;
 mod zip;
 
@@ -85,6 +86,8 @@ struct Job {
     epub: Option<(Vec<u8>, usize, usize)>,
     /// TXT：整个文件，和解到哪了。
     txt: Option<(Vec<u8>, txt::Feed)>,
+    /// MOBI、AZW3：整个文件，解到哪了，和没有目录的书照章名分章时攒着的。
+    mobi: Option<(Vec<u8>, mobi::Feed, txt::Feed)>,
     /// EPUB 里攒着的一章：名字和段。目录里没名字的文件接在它后面。
     open: Option<(String, Vec<String>)>,
     /// 写好的每一章的名字。
@@ -318,7 +321,7 @@ fn start(file: &str) -> Result<Job> {
     let bytes = host::data_read(file).ok_or_else(|| anyhow!("文件读不出来"))?;
     let name = file.strip_prefix(INBOX).unwrap_or(file);
     let ext = name.rsplit_once('.').map(|(_, e)| e.to_lowercase()).unwrap_or_default();
-    let mut job = Job { file: file.to_string(), id: book_id(name), title: stem(file), author: String::new(), epub: None, txt: None, open: None, titles: vec![] };
+    let mut job = Job { file: file.to_string(), id: book_id(name), title: stem(file), author: String::new(), epub: None, txt: None, mobi: None, open: None, titles: vec![] };
     match ext.as_str() {
         "epub" => {
             let book = epub::Epub::open(&bytes)?;
@@ -335,6 +338,14 @@ fn start(file: &str) -> Result<Job> {
         "txt" => {
             let feed = txt::Feed::new(&bytes);
             job.txt = Some((bytes, feed));
+        }
+        "mobi" | "azw3" | "azw" | "prc" => {
+            let feed = mobi::Feed::new(&bytes)?;
+            if !feed.title.is_empty() {
+                job.title = feed.title.clone();
+            }
+            job.author = feed.author.clone();
+            job.mobi = Some((bytes, feed, txt::Feed::lines()));
         }
         other => bail!("不认识 .{other} 这种文件"),
     }
@@ -360,6 +371,26 @@ fn flush(job: &mut Job) -> Result<()> {
     Ok(())
 }
 
+/// 收下一节。`joins`：这一节没名字时接在上一章后面（书有目录时，目录里没名字的是上一章的后半截）。
+/// 不接的、又没名字的，一节一章，名字用第一行。
+fn add_section(job: &mut Job, name: String, paras: Vec<String>, joins: bool) -> Result<()> {
+    match &mut job.open {
+        Some((_, cur)) if name.is_empty() && joins => cur.extend(paras),
+        _ => {
+            flush(job)?;
+            let title = if !name.is_empty() {
+                name
+            } else if paras[0].chars().count() <= 30 {
+                paras[0].clone()
+            } else {
+                format!("第 {} 节", job.titles.len() + 1)
+            };
+            job.open = Some((title, paras));
+        }
+    }
+    Ok(())
+}
+
 /// 收书的一步。回 true 是这本收完了。
 fn step(job: &mut Job) -> Result<bool> {
     if let Some((bytes, mut next, total)) = job.epub.take() {
@@ -372,25 +403,38 @@ fn step(job: &mut Job) -> Result<bool> {
             if paras.is_empty() {
                 continue;
             }
-            match &mut job.open {
-                // 目录里没名字的文件：接在上一章后面。书没有目录时一个文件一章。
-                Some((_, cur)) if name.is_empty() && book.has_toc() => cur.extend(paras),
-                _ => {
-                    flush(job)?;
-                    let title = if !name.is_empty() {
-                        name
-                    } else if paras[0].chars().count() <= 30 {
-                        paras[0].clone()
-                    } else {
-                        format!("第 {} 节", job.titles.len() + 1)
-                    };
-                    job.open = Some((title, paras));
-                }
-            }
+            add_section(job, name, paras, book.has_toc())?;
         }
         drop(book);
         if next < total {
             job.epub = Some((bytes, next, total));
+            return Ok(false);
+        }
+        flush(job)?;
+        return Ok(true);
+    }
+    if let Some((bytes, mut feed, mut lines)) = job.mobi.take() {
+        let mut done = Vec::new();
+        let end = feed.step(&bytes, STEP_BYTES, &mut done)?;
+        let mut chapters = Vec::new();
+        for s in done {
+            if feed.flat() {
+                // 没有目录、也没分节：照「第几章」这样的行分，和 TXT 一样。
+                for p in &s.paras {
+                    lines.line(p, &mut chapters);
+                }
+            } else {
+                add_section(job, s.name, s.paras, s.more || feed.has_toc())?;
+            }
+        }
+        if end {
+            lines.end(&mut chapters);
+        }
+        for (title, paras) in chapters {
+            write_chapter(job, title, paras)?;
+        }
+        if !end {
+            job.mobi = Some((bytes, feed, lines));
             return Ok(false);
         }
         flush(job)?;
