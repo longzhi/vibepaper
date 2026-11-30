@@ -16,6 +16,7 @@
 | `kernel.config` | 接在 `imx_v6_v7_defconfig` 后面的配置 |
 | `stage1/init` | 第一段引导：挂用户盘，把根文件系统解到内存 |
 | `kexec/boot.sh` | 选槽的脚本，在出厂系统里跑 |
+| `kexec/auto.sh` | 开机钩子：出厂系统开机后自己跑选槽的脚本 |
 | `kexec/kload.c` | 把 `boot.img` 交给 kexec 模块的小程序 |
 | `build.sh` | 出 `boot.img` |
 
