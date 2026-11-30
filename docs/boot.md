@@ -14,6 +14,20 @@ product/kindle-boot.sh --files   # 先重传 out/kindlepw1 里的内核和根文
 
 二十多秒后屏上是 VibePaper 的家。电脑上 `http://192.168.7.1/` 是控制台。
 
+## 开机自己进 VibePaper
+
+2026-11-30 在真机上验过。出厂系统开机后自己跳进 QingOS。不写出厂的分区。
+
+装（Kindle 在出厂系统里，USBNetwork 开着）：把 `kernel/kexec/boot.sh` 放到用户盘的 `vp/boot.sh`，
+把 `kernel/kexec/auto.sh` 放成用户盘的 `usbnet/bin/emergency.sh`。下次开机就自己跳。
+
+- 从按重启到 QingOS 起来，量到 73 秒。大部分时间是出厂系统在开机。
+- 想留在出厂系统：在用户盘上建一个空文件 `vp/STAY`。
+- QingOS 连着 6 次起不来（两个槽各 3 次），设备也留在出厂系统。这时跑一次 `product/kindle-boot.sh`，或者把 `vp/boot.env` 里两个次数改回 3。
+- 关掉：删 `usbnet/bin/emergency.sh`。
+- 钩子的记录在 `vp/auto.log`。没跳时设备可能停在 U 盘模式，在电脑上能直接读它。
+- 还没有：QingOS 里「回 Kindle 系统」的入口；上电直接进 QingOS（要写 eMMC 的内核分区，没做）。
+
 ## 文件
 
 都在 Kindle 用户盘的 `vp/` 目录（出厂系统里是 `/mnt/us/vp/`）：
@@ -77,6 +91,6 @@ QINGOS=<qingos 的目录> product/pack-kindle.sh
 
 ## 以后要做
 
-- 开机自己进 VibePaper：现在每次从出厂系统里手动起。
+- 上电直接进 VibePaper，不经过出厂系统。QingOS 里加「回 Kindle 系统」。
 - Wi‑Fi 连上以后去掉 `qing.proxy`。
 - 交给人用以前：去掉 telnet（`qing.exec`），控制台的口令改回随机。

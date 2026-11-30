@@ -1,0 +1,5 @@
+{
+  "items": [
+    { "name": "Start VibePaper", "priority": 0, "action": "/bin/sh", "params": "/mnt/us/vp/boot.sh", "exitmenu": true }
+  ]
+}
