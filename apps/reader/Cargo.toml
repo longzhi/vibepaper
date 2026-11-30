@@ -3,7 +3,7 @@ name = "reader"
 version = "0.1.0"
 edition = "2021"
 publish = false
-description = "读书：读自己传进来的书（EPUB、TXT）"
+description = "读书：读自己传进来的书（EPUB、TXT、MOBI、AZW3）"
 
 [lib]
 crate-type = ["cdylib", "rlib"]

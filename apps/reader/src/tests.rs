@@ -955,3 +955,171 @@ fn stacked_headings_do_not_pile_up() {
     let titles: Vec<&str> = ch.iter().map(|c| c.0.as_str()).collect();
     assert_eq!(titles, ["第一卷 山 第一章 甲", "第二章 乙"]);
 }
+
+// ───────────────────────── MOBI、AZW3 ─────────────────────────
+
+use mobi::make as mk;
+
+fn spec<'a>(version: usize, comp: usize, text: &'a [u8]) -> mk::Spec<'a> {
+    mk::Spec { title: "样书", author: "某人", version, comp, locked: false, text, ncx: vec![], frag: vec![], skel: vec![], boundary: None }
+}
+
+/// 书架上这本书的每一章：名字和段。
+fn chapters_of(title: &str) -> Vec<(String, Vec<String>)> {
+    let id = id_of(title);
+    toc_of(&id).unwrap().into_iter().enumerate().map(|(i, t)| (t, raw_paras(&id, i).unwrap())).collect()
+}
+
+fn at(text: &str, what: &str) -> usize {
+    text.find(what).unwrap_or_else(|| panic!("正文里有 {what}"))
+}
+
+/// 老的 MOBI，书里自己排了一页目录：章名从那一页的链接来，分页的标记分章。
+fn old_mobi_text() -> String {
+    let body = "<html><head><guide><reference type=\"toc\" title=\"目录\" filepos=AAAAAAAAAA /></guide></head><body>\
+        <p>封面上的字</p><mbp:pagebreak/>\
+        <p>目录</p><p><a filepos=BBBBBBBBBB>第一回 起</a></p><p><a filepos=CCCCCCCCCC>第二回 承</a></p><mbp:pagebreak/>\
+        <h2>第一回 起</h2><p>甲说了一句。</p><p>乙答了一句。</p><mbp:pagebreak/>\
+        <p>这一页在目录里没名字。</p><mbp:pagebreak/>\
+        <h2>第二回 承</h2><p>丙走了。</p></body></html>";
+    let fill = |s: String, mark: &str, what: &str| s.replace(mark, &format!("{:010}", at(&s, what)));
+    let s = fill(body.to_string(), "AAAAAAAAAA", "<p>目录</p>");
+    let s = fill(s, "BBBBBBBBBB", "<h2>第一回");
+    fill(s, "CCCCCCCCCC", "<h2>第二回")
+}
+
+#[test]
+fn an_old_mobi_takes_chapter_names_from_its_own_contents_page() {
+    for comp in [1, 2, 0x4448] {
+        let _g = fresh();
+        let text = old_mobi_text();
+        upload("样书.mobi", &mk::pdb(&mk::book(spec(6, comp, text.as_bytes()))));
+        let b = saved_book(&id_of("样书"));
+        assert_eq!(b.author, "某人");
+        let ch = chapters_of("样书");
+        let names: Vec<&str> = ch.iter().map(|c| c.0.as_str()).collect();
+        assert_eq!(names, ["封面上的字", "第一回 起", "第二回 承"], "压缩方式 {comp}：目录页自己不是一章的名字，它接在封面后面");
+        assert_eq!(ch[1].1, ["第一回 起", "甲说了一句。", "乙答了一句。", "这一页在目录里没名字。"], "没名字的页接在上一章后面");
+        assert_eq!(ch[2].1, ["第二回 承", "丙走了。"]);
+        assert!(keys().iter().all(|k| !k.starts_with("in-")), "原文件删了");
+    }
+}
+
+#[test]
+fn an_old_mobi_with_an_index_is_cut_where_the_index_points() {
+    let _g = fresh();
+    // 没有分页的标记，章在哪全看索引表。
+    let text = "<html><body><p>书前面的话。</p><h1>上</h1><p>一二三。</p><h1>下</h1><p>四五六。</p></body></html>";
+    let (strings, offs) = mk::strings(&["上 &#31687;", "下篇"]);
+    let rows = vec![("00".to_string(), vec![vec![at(text, "<h1>上")], vec![1], vec![offs[0]], vec![0]]), ("01".to_string(), vec![vec![at(text, "<h1>下")], vec![1], vec![offs[1]], vec![0]])];
+    let mut s = spec(6, 2, text.as_bytes());
+    s.ncx = mk::index(&[(1, 1), (2, 1), (3, 1), (4, 1)], &rows, Some(strings));
+    upload("样书.prc", &mk::pdb(&mk::book(s)));
+    let ch = chapters_of("样书");
+    assert_eq!(ch.iter().map(|c| c.0.as_str()).collect::<Vec<_>>(), ["书前面的话。", "上 篇", "下篇"], "名字里的 &#…; 换成字");
+    assert_eq!(ch[1].1, ["上", "一二三。"]);
+    assert_eq!(ch[2].1, ["下", "四五六。"]);
+}
+
+/// AZW3：两个文件。第一个文件的骨架里插两块，两章都在这个文件里；第二个文件一块。
+fn azw3(comp: usize, version_first: Option<Vec<Vec<u8>>>) -> Vec<u8> {
+    let skel = |n: usize| format!("<html><head><title>文件{n}</title></head><body></body></html>");
+    let frags = ["<h1>第一章</h1><p>天亮了。</p>", "<p>雨停了。</p><h1 id=\"c2\">第二章</h1><p>风起了。</p>", "<h1>第三章</h1><p>人散了。</p>"];
+    let (s0, s1) = (skel(0), skel(1));
+    let hole = |s: &str| s.find("</body>").unwrap();
+    // 正文：骨架 0、它的两块、骨架 1、它的一块。
+    let text = format!("{s0}{}{}{s1}{}", frags[0], frags[1], frags[2]);
+    let p1 = s0.len() + frags[0].len() + frags[1].len();
+    // 每一块插在整本的哪里。第二块接在第一块后面。
+    let ins = [hole(&s0), hole(&s0) + frags[0].len(), p1 + hole(&s1)];
+    let frag_rows: Vec<(String, Vec<Vec<usize>>)> = (0..3).map(|i| (format!("{:010}", ins[i]), vec![vec![0], vec![i / 2], vec![i], vec![0, frags[i].len()]])).collect();
+    let skel_rows = vec![("SKEL0000000000".to_string(), vec![vec![2], vec![0, s0.len()]]), ("SKEL0000000001".to_string(), vec![vec![1], vec![p1, s1.len()]])];
+    let (strings, offs) = mk::strings(&["第一章 晨", "第二章 风", "第三章 散"]);
+    // 目录：第二章指到第二块的中间。
+    let mid = frags[1].find("<h1").unwrap();
+    let ncx_rows: Vec<(String, Vec<Vec<usize>>)> = [(0, 0), (1, mid), (2, 0)].iter().enumerate().map(|(i, (row, off))| (format!("{i:02}"), vec![vec![0], vec![1], vec![offs[i]], vec![0], vec![*row, *off]])).collect();
+    let mut s = spec(8, comp, text.as_bytes());
+    s.title = "新样书";
+    s.ncx = mk::index(&[(1, 1), (2, 1), (3, 1), (4, 1), (6, 2)], &ncx_rows, Some(strings));
+    s.frag = mk::index(&[(2, 1), (3, 1), (4, 1), (6, 2)], &frag_rows, None);
+    s.skel = mk::index(&[(1, 1), (6, 2)], &skel_rows, None);
+    let new = mk::book(s);
+    match version_first {
+        None => mk::pdb(&new),
+        Some(mut recs) => {
+            recs.push(b"BOUNDARY".to_vec());
+            recs.extend(new);
+            mk::pdb(&recs)
+        }
+    }
+}
+
+#[test]
+fn an_azw3_is_put_together_from_skeletons_and_fragments() {
+    for comp in [2, 0x4448] {
+        let _g = fresh();
+        upload("新样书.azw3", &azw3(comp, None));
+        let ch = chapters_of("新样书");
+        assert_eq!(ch.iter().map(|c| c.0.as_str()).collect::<Vec<_>>(), ["第一章 晨", "第二章 风", "第三章 散"]);
+        assert_eq!(ch[0].1, ["第一章", "天亮了。", "雨停了。"], "压缩方式 {comp}：第二章从目录指的地方起，前面的还是第一章的");
+        assert_eq!(ch[1].1, ["第二章", "风起了。"]);
+        assert_eq!(ch[2].1, ["第三章", "人散了。"], "骨架里 <title> 的字不是正文");
+    }
+}
+
+#[test]
+fn a_mobi_holding_both_kinds_is_read_as_the_new_one() {
+    let _g = fresh();
+    let text = old_mobi_text();
+    let mut old = spec(6, 2, text.as_bytes());
+    let n = mk::book(spec(6, 2, text.as_bytes())).len();
+    old.boundary = Some(n + 1);
+    let bytes = azw3(2, Some(mk::book(old)));
+    upload("合订.mobi", &bytes);
+    assert_eq!(chapters_of("新样书").len(), 3, "读的是后半的那一份");
+    // 让它读前半（只有测试能这么做）：老的那份也是好的。
+    let mut feed = mobi::Feed::pick(&bytes, true).unwrap();
+    let mut out = Vec::new();
+    while !feed.step(&bytes, 1 << 20, &mut out).unwrap() {}
+    assert_eq!(out.iter().filter(|s| !s.name.is_empty()).map(|s| s.name.as_str()).collect::<Vec<_>>(), ["第一回 起", "第二回 承"]);
+}
+
+#[test]
+fn a_locked_mobi_is_refused_with_a_reason() {
+    let _g = fresh();
+    let mut s = spec(8, 2, b"<p>x</p>");
+    s.locked = true;
+    upload("买来的.azw", &mk::pdb(&mk::book(s)));
+    with(|st| assert!(st.saved.shelf.is_empty()));
+    assert!(keys().iter().all(|k| !k.starts_with("in-")), "收不了的文件删掉");
+    upload("乱写的.mobi", b"not a book at all, but long enough to have a header: 0123456789012345678901234567890123456789");
+    with(|st| assert!(st.saved.shelf.is_empty()));
+}
+
+#[test]
+fn a_mobi_with_no_contents_and_no_breaks_is_cut_by_heading_lines_in_steps() {
+    let _g = fresh();
+    // 个人文档转出来的常是这样：一整块，没有目录。大到要分好几步。
+    let mut text = String::from("<html><body><p>写在前面。</p>");
+    for c in 1..=40 {
+        text.push_str(&format!("<p>第{c}章 路</p>"));
+        for i in 0..200 {
+            text.push_str(&format!("<p>这是第{c}章的第{i}段，写得长一点好凑够字数，再长一点，再长一点。</p>"));
+        }
+    }
+    text.push_str("</body></html>");
+    assert!(text.len() > 3 * STEP_BYTES);
+    send_file("长样书.mobi", &mk::pdb(&mk::book(spec(6, 2, text.as_bytes()))));
+    let mut steps = 0;
+    while importing() {
+        import_step();
+        steps += 1;
+    }
+    assert!(steps > 4, "分了好几步：{steps}");
+    let ch = chapters_of("样书");
+    assert_eq!(ch.len(), 41);
+    assert_eq!(ch[0], ("开头".to_string(), vec!["写在前面。".to_string()]));
+    assert_eq!(ch[40].0, "第40章 路");
+    assert_eq!(ch[40].1.len(), 200);
+    assert_eq!(ch[40].1[199], "这是第40章的第199段，写得长一点好凑够字数，再长一点，再长一点。");
+}
