@@ -23,7 +23,7 @@ QING_PRODUCT=$HERE/.shots.toml QING_CARDS=$OUT/pages/card-now.json,$OUT/pages/ca
   cargo "${QCFG[@]}" test -q -p qscreen product_home_from_files >/dev/null
 QING_PRODUCT=$HERE/.shots.toml QING_CARDS=$OUT/pages/card-now-out.json QING_PAGE_NAME=vp-out QING_SHOTS=$OUT \
   cargo "${QCFG[@]}" test -q -p qscreen product_home_from_files >/dev/null
-for n in login shelf reader toc reader-waiting reader-failed reader-shelf reader-shelf-empty reader-reader reader-toc; do
+for n in login shelf reader toc reader-waiting reader-failed search found found-waiting book reader-shelf reader-shelf-empty reader-reader reader-toc; do
   QING_PAPER=1 QING_PAGE=$OUT/pages/$n.json QING_PAGE_NAME=app-$n QING_SHOTS=$OUT cargo "${QCFG[@]}" test -q -p qscreen app_page_from_file >/dev/null
 done
 QING_PAPER=1 QING_PAGE_EXIT=1 QING_PAGE=$OUT/pages/reader.json QING_PAGE_NAME=app-reader-bar QING_SHOTS=$OUT cargo "${QCFG[@]}" test -q -p qscreen app_page_from_file >/dev/null

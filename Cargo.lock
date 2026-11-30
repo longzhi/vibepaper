@@ -383,7 +383,7 @@ checksum = "d55d956fa96f5ec02be2e13af0e20391a5aa83d6a074e3ad368959d0fab299ea"
 [[package]]
 name = "qapp"
 version = "0.3.0"
-source = "git+https://github.com/second-state/qingos-sdk#e8fa242010205fbf72fa883d52bf82eabc1ecc04"
+source = "git+https://github.com/second-state/qingos-sdk#878701d4cd7704ef55d319a4a14ed490811a3aac"
 dependencies = [
  "anyhow",
  "chrono",
@@ -400,7 +400,7 @@ checksum = "d68782463e408eb1e668cf6152704bd856c78c5b6417adaee3203d8f4c1fc9ec"
 [[package]]
 name = "qtypes"
 version = "0.3.0"
-source = "git+https://github.com/second-state/qingos-sdk#e8fa242010205fbf72fa883d52bf82eabc1ecc04"
+source = "git+https://github.com/second-state/qingos-sdk#878701d4cd7704ef55d319a4a14ed490811a3aac"
 dependencies = [
  "serde",
  "serde_json",

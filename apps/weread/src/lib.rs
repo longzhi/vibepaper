@@ -2,7 +2,8 @@
 //! 腾讯没有公开的接口。这里走网页版的接口，做法和出处在 docs/weread.md。只给自己的账号用。
 //!
 //! 写法照 QingOS 的 ADR 0062：
-//! - 四页，每页一个地址：`login`、`shelf`、`reader?book=<id>`、`toc?book=<id>`。
+//! - 七页，每页一个地址：`login`、`shelf`、`reader?book=<id>`、`toc?book=<id>`、
+//!   `search`、`found?q=<要搜的字>`、`book?id=<id>`。
 //!   系统来要哪个地址，app 只凭地址和存着的数据交出那一页。app 不记屏上现在是哪一页。
 //! - 按钮只去某一页，或调一个能力。人点按钮和 agent 调能力走同一份代码。
 //! - 页的状态（在等、出错）app 只报。清单和长文字放不下时，控件自己翻屏。
@@ -50,6 +51,19 @@ const COOL_SECS: i64 = 300;
 const COVER_MAX: usize = 200 * 1024;
 /// 家上「最近的书」最多几本。
 const RECENT_MAX: usize = 4;
+
+/// 搜索一次取几本。
+const SEARCH_COUNT: usize = 20;
+/// 从搜索打开、不在书架上的书，最多记几本。多了忘掉最旧的。
+const OTHERS_MAX: usize = 20;
+
+/// 下载整本书时，两章之间停几秒。有人批量下载以后，账号的书架接口被停了几天（docs/weread-research.md 第 4 节）。
+/// 一分钟一章，比人读得还慢。一本三百章的书要五个小时。
+const KEEP_GAP: u64 = 60;
+/// 下载时没网，过几秒再试。
+const KEEP_RETRY: u64 = 60;
+/// 下载的正文一共最多多少字节。Kindle 的状态盘只有 64 MB，登录和书架也存在那里。
+const KEEP_BYTES: u64 = 32 * 1024 * 1024;
 
 const NO_NET: &str = "设备没有连上网。连上 Wi‑Fi 以后再试。";
 const TOO_FAST: &str = "微信读书说请求太勤了。过五分钟再试。";
@@ -141,6 +155,9 @@ struct Saved {
     /// 书架是什么时候取的。0 是还没取过。
     #[serde(default)]
     shelf_at: i64,
+    /// 从搜索打开、不在书架上的书，旧的在前。阅读页和目录要它的书名、作者、封面。
+    #[serde(default)]
+    others: Vec<Book>,
     /// 每本书读到哪。
     #[serde(default)]
     books: BTreeMap<String, Reading>,
@@ -150,9 +167,29 @@ struct Saved {
     /// 正文文件的名字，旧的在前。
     #[serde(default)]
     cached: Vec<String>,
+    /// 下载到这台设备上的书：书的编号 → 下到哪了。这些书的正文不删，没网也能读。
+    #[serde(default)]
+    kept: BTreeMap<String, Kept>,
     /// 旧数据里的那一本。读进来就迁到 `books`，不再写出去。
     #[serde(default, skip_serializing)]
     reading: Option<OldReading>,
+}
+
+/// 一本下载的书下到哪了。哪几章有正文，看 `cached` 里有没有它的文件。
+#[derive(Default, Clone, serde::Serialize, serde::Deserialize)]
+struct Kept {
+    /// 取不到的章（没买、是空的、解不出来）。不再取。
+    #[serde(default)]
+    skipped: Vec<i64>,
+    /// 下载的正文有多少字节。
+    #[serde(default)]
+    bytes: u64,
+    /// 下载为什么停了。空的是没停。
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    stopped: String,
+    /// 不再接着下（目录取不到）。人删掉下载、再点一次下载才重来。
+    #[serde(default)]
+    gave_up: bool,
 }
 
 // ───────────────────────── 内存里的状态 ─────────────────────────
@@ -215,6 +252,8 @@ struct Job {
     names: Vec<&'static str>,
     parts: Vec<String>,
     attempt: u8,
+    /// 是下载整本书的一步：取的不是现在读的那一章，取到了不报进度，不换页。
+    keep: bool,
 }
 
 /// 阅读页给的两个值，上报这一章的进度要用。
@@ -225,6 +264,51 @@ struct Ticket {
     token: String,
 }
 
+/// 搜到的一本书。
+#[derive(Default, Clone)]
+struct Found {
+    id: String,
+    title: String,
+    author: String,
+    translator: String,
+    cover: String,
+    intro: String,
+    publisher: String,
+    /// 推荐值，千分之几。0 是没有。
+    rating: u32,
+    /// 推荐值旁边的短评：「神作」。
+    verdict: String,
+}
+
+/// 最近一次搜索的结果。只在内存里。
+#[derive(Default)]
+struct Search {
+    q: String,
+    books: Vec<Found>,
+    /// 服务端说一共有几本。
+    total: usize,
+    /// 服务端说后面还有。
+    more: bool,
+}
+
+/// 一次发出去、还没回来的搜索。
+struct SearchWait {
+    q: String,
+    /// 从第几本开始取。0 是新的搜索。
+    from: usize,
+    /// 哪一页在等它。
+    addr: String,
+}
+
+/// 介绍页要的那张封面。不在书架上的书，封面先放在内存里，开始读了才存成文件。
+struct Peek {
+    id: String,
+    url: String,
+    /// 哪一页在等它。
+    addr: String,
+    jpeg: Option<Vec<u8>>,
+}
+
 struct State {
     saved: Saved,
     login: LoginState,
@@ -233,7 +317,7 @@ struct State {
     job_seq: u64,
     ticket: Option<Ticket>,
     last_report: i64,
-    /// 没取成的事，还没告诉系统的：`shelf` 或 `book:<id>` → 原因。交一次「出错」的页就拿走。
+    /// 没取成的事，还没告诉系统的：`shelf`、`book:<id>` 或 `found:<字>` → 原因。交一次「出错」的页就拿走。
     errors: BTreeMap<String, String>,
     shelf_busy: bool,
     /// 这次开机以后书架是什么时候取的。
@@ -247,6 +331,13 @@ struct State {
     cool_until: i64,
     /// 上一次推的两张卡是照什么内容做的。内容没变就不再推。
     card_sig: String,
+    search: Search,
+    search_wait: Option<SearchWait>,
+    /// 搜索的请求的编号。回复的编号不是最新的就不要。
+    search_seq: u64,
+    peek: Option<Peek>,
+    /// 这次开机已经为哪一章取过上报进度要的值：(书, 章)。一章只取一次。
+    ticket_tried: Option<(String, i64)>,
 }
 
 static STATE: Mutex<Option<State>> = Mutex::new(None);
@@ -258,6 +349,10 @@ fn with<R>(f: impl FnOnce(&mut State) -> R) -> R {
             .and_then(|b| serde_json::from_slice(&b).ok())
             .unwrap_or_default();
         migrate(&mut saved);
+        // 上次没下完的书：起来以后接着下。
+        if !saved.kept.is_empty() {
+            host::after(10, "keep");
+        }
         State {
             saved,
             login: LoginState::Idle,
@@ -277,6 +372,11 @@ fn with<R>(f: impl FnOnce(&mut State) -> R) -> R {
                 .collect(),
             cool_until: 0,
             card_sig: String::new(),
+            search: Search::default(),
+            search_wait: None,
+            search_seq: 0,
+            peek: None,
+            ticket_tried: None,
         }
     });
     f(st)
@@ -348,8 +448,27 @@ fn toc_addr(book: &str) -> String {
     Address::new("toc").with("book", book).tail()
 }
 
+fn found_addr(q: &str) -> String {
+    Address::new("found").with("q", q).tail()
+}
+
+/// 一本书的介绍页。`q` 是从哪一次搜索来的。
+fn book_addr(id: &str, q: Option<&str>) -> String {
+    let a = Address::new("book").with("id", id);
+    match q {
+        Some(q) => a.with("q", q).tail(),
+        None => a.tail(),
+    }
+}
+
+fn on_shelf(st: &State, id: &str) -> bool {
+    st.saved.shelf.iter().any(|b| b.id == id)
+}
+
+/// 一本能读的书：书架上的，或从搜索打开过的。
 fn book_of(st: &State, id: &str) -> Option<Book> {
-    st.saved.shelf.iter().find(|b| b.id == id).cloned()
+    let mut all = st.saved.shelf.iter().chain(&st.saved.others);
+    all.find(|b| b.id == id).cloned()
 }
 
 /// 存着的一章正文，分成段。开头和章名一样的那一段不要：章名由长文字的控件画。
@@ -645,6 +764,9 @@ fn on_http(st: &mut State, tag: &str, result: Result<Reply>) {
     if let Some(id) = tag.strip_prefix("cover:") {
         return cover_reply(st, id, result);
     }
+    if let Some(seq) = tag.strip_prefix("search:") {
+        return search_reply(st, seq.parse().unwrap_or(0), result);
+    }
     if let Some(orig) = tag.strip_prefix("renew:") {
         let Some(mut p) = st.pending.get(orig).cloned() else {
             return;
@@ -710,6 +832,8 @@ fn deliver(st: &mut State, tag: &str, res: Result<Reply>) {
         shelf_reply(st, res);
     } else if let Some(seq) = tag.strip_prefix("job:") {
         job_reply(st, seq.parse().unwrap_or(0), res);
+    } else if let Some(rest) = tag.strip_prefix("ticket:") {
+        ticket_reply(st, rest, res);
     } else if let Some(id) = tag.strip_prefix("progress:") {
         if let Ok(r) = res {
             if apply_progress(st, id, &r) {
@@ -800,34 +924,37 @@ fn shelf_reply(st: &mut State, res: Result<Reply>) {
     }
 }
 
-/// 取下一张封面。一次只取一张。只取书架上的，已经有的不取，这次开机取不到的不再取。
+/// 取下一张封面。一次只取一张。先取介绍页要的那一张，再取书架上的和从搜索打开过的。
+/// 已经有的不取，这次开机取不到的不再取。
 fn covers_next(st: &mut State) {
     if st.cover_busy {
         return;
     }
-    let next = st
-        .saved
-        .shelf
-        .iter()
-        .find(|b| {
-            !b.cover.is_empty()
-                && !st.covers.contains(&cover_key(&b.id))
-                && !st.cover_failed.contains(&b.id)
-        })
-        .cloned();
-    let Some(b) = next else { return };
+    let wanted = |id: &str, url: &str| {
+        !url.is_empty() && !st.covers.contains(&cover_key(id)) && !st.cover_failed.contains(id)
+    };
+    let peek = st
+        .peek
+        .as_ref()
+        .filter(|p| p.jpeg.is_none() && wanted(&p.id, &p.url))
+        .map(|p| (p.id.clone(), p.url.clone()));
+    let next = peek.or_else(|| {
+        let mut all = st.saved.shelf.iter().chain(&st.saved.others);
+        all.find(|b| wanted(&b.id, &b.cover)).map(|b| (b.id.clone(), b.cover.clone()))
+    });
+    let Some((id, url)) = next else { return };
     // 封面在别的主机上：不带 cookie。
     let sent = net::http_start(
         "GET",
-        &real(&b.cover),
+        &real(&url),
         &[("User-Agent", proto::UA)],
         None,
-        &format!("cover:{}", b.id),
+        &format!("cover:{id}"),
     );
     if sent {
         st.cover_busy = true;
     } else {
-        st.cover_failed.insert(b.id);
+        st.cover_failed.insert(id);
     }
 }
 
@@ -837,16 +964,180 @@ fn cover_reply(st: &mut State, id: &str, result: Result<Reply>) {
         r.status == 200 && r.body.len() <= COVER_MAX && r.body.starts_with(&[0xff, 0xd8])
     });
     let key = cover_key(id);
-    match jpeg {
-        Some(r) if host::data_write(&key, &r.body).is_ok() => {
+    // 能读的书的封面存成文件。只是在介绍页上看的，放在内存里。
+    let keep = book_of(st, id).is_some();
+    let mut got = false;
+    if let Some(r) = jpeg {
+        if !keep {
+            got = true;
+        } else if host::data_write(&key, &r.body).is_ok() {
             st.covers.insert(key);
-            qapp::changed("shelf");
+            got = true;
+            if on_shelf(st, id) {
+                qapp::changed("shelf");
+            }
         }
-        _ => {
-            st.cover_failed.insert(id.to_string());
+        if let Some(p) = st.peek.as_mut().filter(|p| p.id == id && got) {
+            p.jpeg = (!keep).then_some(r.body);
+            qapp::changed(&p.addr);
         }
     }
+    if !got {
+        st.cover_failed.insert(id.to_string());
+    }
     covers_next(st);
+}
+
+// ───────────────────────── 搜索 ─────────────────────────
+
+/// 发一次搜索，不等。这个接口不用登录，所以不带 cookie。`from` 是已经有几本。
+fn search_begin(st: &mut State, q: &str, from: usize, addr: &str) -> Result<()> {
+    if now() < st.cool_until {
+        bail!(TOO_FAST);
+    }
+    let mut url = format!("{BASE}/web/search/global?keyword={}", proto::uri(q));
+    if from > 0 {
+        url.push_str(&format!("&maxIdx={from}&count={SEARCH_COUNT}"));
+    }
+    st.search_seq += 1;
+    let referer = format!("{BASE}/");
+    let sent = net::http_start(
+        "GET",
+        &real(&url),
+        &[
+            ("User-Agent", proto::UA),
+            ("Accept", "application/json, text/plain, */*"),
+            ("Referer", referer.as_str()),
+        ],
+        None,
+        &format!("search:{}", st.search_seq),
+    );
+    if !sent {
+        bail!(NO_NET);
+    }
+    st.search_wait = Some(SearchWait { q: q.to_string(), from, addr: addr.to_string() });
+    Ok(())
+}
+
+/// 搜索的回复里的书。没有编号或书名的不要。
+fn parse_found(v: &Value) -> Vec<Found> {
+    let text = |b: &Value, k: &str| b[k].as_str().unwrap_or("").trim().to_string();
+    v["books"]
+        .as_array()
+        .map(|list| {
+            list.iter()
+                .filter_map(|x| {
+                    let b = &x["bookInfo"];
+                    let (id, title) = (text(b, "bookId"), text(b, "title"));
+                    (!id.is_empty() && !title.is_empty()).then(|| Found {
+                        id,
+                        title,
+                        author: text(b, "author"),
+                        translator: text(b, "translator"),
+                        cover: text(b, "cover"),
+                        intro: text(b, "intro"),
+                        publisher: text(b, "publisher"),
+                        rating: b["newRating"].as_u64().unwrap_or(0) as u32,
+                        verdict: text(&b["newRatingDetail"], "title"),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// 搜索的回复到了：存在内存里，告诉系统等它的那一页变了。
+fn search_reply(st: &mut State, seq: u64, result: Result<Reply>) {
+    if seq != st.search_seq {
+        return;
+    }
+    let Some(w) = st.search_wait.take() else {
+        return;
+    };
+    let done = (|| -> Result<()> {
+        let r = result.map_err(|_| anyhow!(NO_NET))?;
+        if too_fast(&r) {
+            st.cool_until = now() + COOL_SECS;
+            bail!(TOO_FAST);
+        }
+        let v = r.json();
+        if r.status != 200 || !v.is_object() || v["errCode"].as_i64().unwrap_or(0) != 0 {
+            bail!("微信读书没有给结果：{}。", brief(&r));
+        }
+        let books = parse_found(&v);
+        let more = v["hasMore"].as_i64() == Some(1) || v["hasMore"].as_bool() == Some(true);
+        let total = v["totalCount"].as_u64().unwrap_or(0) as usize;
+        if w.from == 0 || st.search.q != w.q {
+            st.search = Search { q: w.q.clone(), books, total, more };
+        } else {
+            let before = st.search.books.len();
+            for b in books {
+                if !st.search.books.iter().any(|x| x.id == b.id) {
+                    st.search.books.push(b);
+                }
+            }
+            // 说后面还有，可是一本新的都没给：当成没有了，不再问。
+            st.search.more = more && st.search.books.len() > before;
+        }
+        st.search.total = st.search.total.max(st.search.books.len());
+        Ok(())
+    })();
+    match done {
+        Ok(()) => st.errors.remove(&format!("found:{}", w.q)),
+        Err(e) => st.errors.insert(format!("found:{}", w.q), e.to_string()),
+    };
+    qapp::changed(&w.addr);
+}
+
+/// 搜到的一本书旁边的短字：「90.4% · 神作」。没有推荐值就没有。
+fn rating_note(b: &Found) -> Option<String> {
+    if b.rating == 0 {
+        return None;
+    }
+    let pct = format!("{}.{}%", b.rating / 10, b.rating % 10);
+    Some(if b.verdict.is_empty() { pct } else { format!("{pct} · {}", b.verdict) })
+}
+
+/// 从搜索打开一本不在书架上的书：记下阅读页要的书名、作者、封面。
+/// 只记在这台设备上。不往微信读书的书架上加。
+fn adopt(st: &mut State, id: &str) -> Option<Book> {
+    let f = st.search.books.iter().find(|b| b.id == id)?;
+    let book = Book {
+        id: f.id.clone(),
+        title: f.title.clone(),
+        author: f.author.clone(),
+        cover: f.cover.clone(),
+        ..Default::default()
+    };
+    st.saved.others.retain(|b| b.id != book.id);
+    st.saved.others.push(book.clone());
+    while st.saved.others.len() > OTHERS_MAX {
+        // 忘掉最旧的那一本。最近读的那本留着。
+        let i = st
+            .saved
+            .others
+            .iter()
+            .position(|b| st.saved.last.as_deref() != Some(b.id.as_str()))
+            .unwrap_or(0);
+        let old = st.saved.others.remove(i);
+        if !on_shelf(st, &old.id) {
+            st.saved.books.remove(&old.id);
+            let key = cover_key(&old.id);
+            if st.covers.remove(&key) {
+                let _ = host::data_delete(&key);
+            }
+        }
+    }
+    // 介绍页上已经取到的封面：存成文件。
+    let jpeg = st.peek.as_mut().filter(|p| p.id == id).and_then(|p| p.jpeg.take());
+    if let Some(jpeg) = jpeg {
+        let key = cover_key(id);
+        if host::data_write(&key, &jpeg).is_ok() {
+            st.covers.insert(key);
+        }
+    }
+    save(st);
+    Some(book)
 }
 
 // ───────────────────────── 目录、进度、正文 ─────────────────────────
@@ -1031,6 +1322,7 @@ fn job_begin(st: &mut State, book: Book) -> Result<()> {
         names: vec![],
         parts: vec![],
         attempt: 0,
+        keep: false,
     };
     if has_catalog {
         enter_text(st, &mut job)?;
@@ -1113,6 +1405,10 @@ fn job_send(st: &mut State) -> Result<()> {
 
 fn job_fail(st: &mut State, e: anyhow::Error) {
     let Some(job) = st.job.take() else { return };
+    if job.keep {
+        return keep_fail(st, &job, e);
+    }
+    keep_later(st, KEEP_GAP);
     st.errors
         .insert(format!("book:{}", job.book.id), e.to_string());
     qapp::changed(&reader_addr(&job.book.id));
@@ -1146,7 +1442,20 @@ fn job_reply(st: &mut State, seq: u64, res: Result<Reply>) {
                 };
                 save(st);
                 qapp::changed(&toc_addr(&id));
-                if is_mp(&id) || wanted {
+                if job.keep {
+                    // 下载：目录有了，取第一章还没有的。都有了就下完了。
+                    match keep_uid(st, &id) {
+                        Some(uid) => {
+                            job.uid = uid;
+                            job.step = Step::Text;
+                        }
+                        None => {
+                            st.job = None;
+                            keep_settled(st, &id);
+                            return Ok(true);
+                        }
+                    }
+                } else if is_mp(&id) || wanted {
                     enter_text(st, &mut job)?;
                 } else {
                     job.step = Step::Progress;
@@ -1241,14 +1550,32 @@ fn job_reply(st: &mut State, seq: u64, res: Result<Reply>) {
 fn job_done(st: &mut State, job: &Job, paras: &[String]) {
     let id = &job.book.id;
     let key = chapter_key(id, job.uid);
-    let _ = host::data_write(&key, paras.join("\n").as_bytes());
+    let text = paras.join("\n");
+    if host::data_write(&key, text.as_bytes()).is_err() {
+        // 盘满了。下载的话停下来，读的话照常报错。
+        let e = anyhow!("存不下了。这台设备上的地方满了。");
+        st.job = Some(job.clone());
+        return job_fail(st, e);
+    }
+    if !st.saved.cached.contains(&key) {
+        if let Some(k) = st.saved.kept.get_mut(id) {
+            k.bytes += text.len() as u64;
+        }
+    }
     st.saved.cached.retain(|k| k != &key);
     st.saved.cached.push(key);
-    while st.saved.cached.len() > KEEP_CHAPTERS {
-        let old = st.saved.cached.remove(0);
-        let _ = host::data_delete(&old);
-    }
+    evict(st);
     save(st);
+    if job.keep {
+        st.job = None;
+        if let Some(k) = st.saved.kept.get_mut(id) {
+            k.stopped.clear();
+        }
+        // 阅读页的系统栏里有下到哪了。人在等的正好是这一章，也换上。
+        qapp::changed(&reader_addr(id));
+        keep_settled(st, id);
+        return;
+    }
     // 公众号不报进度：没有阅读页给的值。
     st.ticket = (!job.psvts.is_empty()).then(|| Ticket {
         book: id.clone(),
@@ -1261,6 +1588,210 @@ fn job_done(st: &mut State, job: &Job, paras: &[String]) {
     st.last_report = 0;
     report(st, id, true);
     qapp::changed(&reader_addr(id));
+    // 读的这一章取完了：下载在等着的话，接着下。
+    keep_later(st, KEEP_GAP);
+}
+
+// ───────────────────────── 下载整本书（没网也能读） ─────────────────────────
+
+/// 一本书的正文文件名的开头。
+fn chapter_prefix(book: &str) -> String {
+    format!("c-{}-", safe(book))
+}
+
+/// 正文多了删最旧的。下载的书的正文不算、不删。
+fn evict(st: &mut State) {
+    let kept: Vec<String> = st.saved.kept.keys().map(|id| chapter_prefix(id)).collect();
+    let loose = |k: &String| !kept.iter().any(|p| k.starts_with(p.as_str()));
+    let mut n = st.saved.cached.iter().filter(|k| loose(k)).count();
+    while n > KEEP_CHAPTERS {
+        let Some(i) = st.saved.cached.iter().position(&loose) else { break };
+        let old = st.saved.cached.remove(i);
+        let _ = host::data_delete(&old);
+        n -= 1;
+    }
+}
+
+/// 一本下载的书：(一共几章, 有正文的几章, 取不到的几章)。没下载是 None。
+fn kept_count(st: &State, id: &str) -> Option<(usize, usize, usize)> {
+    let k = st.saved.kept.get(id)?;
+    let chapters = st.saved.books.get(id).map(|rd| rd.chapters.as_slice()).unwrap_or(&[]);
+    let have = chapters
+        .iter()
+        .filter(|c| !k.skipped.contains(&c.uid) && st.saved.cached.contains(&chapter_key(id, c.uid)))
+        .count();
+    Some((chapters.len(), have, k.skipped.len()))
+}
+
+/// 这本书下完了：每一章有正文，或者取不到。
+fn kept_done(st: &State, id: &str) -> bool {
+    matches!(kept_count(st, id), Some((n, have, skip)) if n > 0 && have + skip >= n)
+}
+
+/// 下载的这本书里，下一章要取的。
+fn keep_uid(st: &State, id: &str) -> Option<i64> {
+    let k = st.saved.kept.get(id)?;
+    let rd = st.saved.books.get(id)?;
+    rd.chapters
+        .iter()
+        .find(|c| !k.skipped.contains(&c.uid) && !st.saved.cached.contains(&chapter_key(id, c.uid)))
+        .map(|c| c.uid)
+}
+
+/// 过几秒接着下。没有要下的就不定。
+fn keep_later(st: &State, secs: u64) {
+    let any = st.saved.kept.iter().any(|(id, k)| !k.gave_up && !kept_done(st, id));
+    if any {
+        host::after(secs, "keep");
+    }
+}
+
+/// 下载的一步做完了：下完了说一声，没下完过几秒取下一章。
+fn keep_settled(st: &mut State, id: &str) {
+    save(st);
+    if kept_done(st, id) {
+        qapp::changed("shelf");
+        qapp::changed(&reader_addr(id));
+    }
+    keep_later(st, KEEP_GAP);
+}
+
+/// 取下一章。人在读的那一章优先：正在取它时不动。一次只下一本，照点下载的先后。
+fn keep_next(st: &mut State) {
+    if st.job.is_some() || !logged_in(st) {
+        return;
+    }
+    if now() < st.cool_until {
+        // 读书时微信读书说过太勤：下载都停下，等人点「接着下载」。
+        for k in st.saved.kept.values_mut().filter(|k| !k.gave_up) {
+            k.stopped = "太勤".into();
+            k.gave_up = true;
+        }
+        save(st);
+        return;
+    }
+    let next = st.saved.kept.iter().find_map(|(id, k)| {
+        if k.gave_up || kept_done(st, id) {
+            return None;
+        }
+        let has_catalog = st.saved.books.get(id).is_some_and(|rd| !rd.chapters.is_empty());
+        match has_catalog {
+            false => Some((id.clone(), None)),
+            true => keep_uid(st, id).map(|u| (id.clone(), Some(u))),
+        }
+    });
+    let Some((id, uid)) = next else { return };
+    let Some(book) = book_of(st, &id) else {
+        // 书架上没有这本书了：不再下它。
+        st.saved.kept.remove(&id);
+        evict(st);
+        save(st);
+        return keep_next(st);
+    };
+    st.pending.retain(|k, _| !k.starts_with("job:"));
+    st.job_seq += 1;
+    st.job = Some(Job {
+        seq: st.job_seq,
+        book,
+        step: if uid.is_some() { Step::Text } else { Step::Catalog },
+        uid: uid.unwrap_or(0),
+        psvts: String::new(),
+        token: String::new(),
+        names: vec![],
+        parts: vec![],
+        attempt: 0,
+        keep: true,
+    });
+    if let Err(e) = job_send(st) {
+        job_fail(st, e);
+    }
+}
+
+/// 下载的一步没做成。没网、太勤：停下，过一会儿再试。这一章取不到：跳过它。目录取不到：不再下这本。
+fn keep_fail(st: &mut State, job: &Job, e: anyhow::Error) {
+    let id = job.book.id.clone();
+    let why = e.to_string();
+    let Some(k) = st.saved.kept.get_mut(&id) else { return };
+    if why == NO_NET {
+        k.stopped = "没网".into();
+        host::after(KEEP_RETRY, "keep");
+    } else if why == TOO_FAST {
+        // 不过一会儿再试：被停的账号再试只会停得更久。人点「接着下载」才接着。
+        k.stopped = "太勤".into();
+        k.gave_up = true;
+    } else if why == EXPIRED || why == "还没登录" {
+        k.stopped = "要登录".into();
+    } else if job.step == Step::Catalog {
+        k.stopped = "取不到目录".into();
+        k.gave_up = true;
+    } else if why.starts_with("存不下了") {
+        k.stopped = "满了".into();
+        k.gave_up = true;
+    } else {
+        k.skipped.push(job.uid);
+        k.stopped.clear();
+        host::log(&format!("下载时跳过一章：{why}"));
+        return keep_settled(st, &id);
+    }
+    save(st);
+    qapp::changed(&reader_addr(&id));
+}
+
+/// 阅读页交给系统的那一行：下到哪了。
+fn keep_label(st: &State, id: &str) -> Option<(f32, String)> {
+    let (n, have, skip) = kept_count(st, id)?;
+    let k = &st.saved.kept[id];
+    let value = if n == 0 { 0.0 } else { (have + skip) as f32 / n as f32 };
+    let label = if n > 0 && have + skip >= n {
+        if skip > 0 {
+            format!("下载了 {have} 篇，{skip} 篇取不到")
+        } else {
+            format!("下载了 {have} 篇，没网也能读")
+        }
+    } else {
+        let at = if n == 0 { String::new() } else { format!(" {have}/{n} 篇") };
+        match k.stopped.as_str() {
+            "" => format!("在下载{at}"),
+            "没网" => format!("没网，停在{at}"),
+            "太勤" => format!("微信读书说太勤，停在{at}"),
+            "要登录" => format!("登录以后接着下{at}"),
+            "满了" => format!("地方满了，停在{at}"),
+            _ => format!("下载停了：{}", k.stopped),
+        }
+    };
+    Some((value, label))
+}
+
+/// 上报进度要阅读页给的两个值。正文是从下载的文件读的，就没有这两个值：联网取一次阅读页。
+/// 一章只取一次。没网就算了，不报。
+fn ticket_fetch(st: &mut State, id: &str, uid: i64) {
+    if is_mp(id) || st.ticket.as_ref().is_some_and(|t| t.book == id && t.uid == uid) {
+        return;
+    }
+    let want = Some((id.to_string(), uid));
+    if st.ticket_tried == want {
+        return;
+    }
+    st.ticket_tried = want;
+    let url = reader_url(id, uid);
+    let _ = start(st, &format!("ticket:{uid}:{id}"), "GET", &url[BASE.len()..], None, &format!("{BASE}/"));
+}
+
+/// 阅读页回来了：记下两个值，报一次进度。
+fn ticket_reply(st: &mut State, rest: &str, res: Result<Reply>) {
+    let Some((uid, id)) = rest.split_once(':') else { return };
+    let Ok(uid) = uid.parse::<i64>() else { return };
+    let Ok(r) = res else { return };
+    let html = r.text();
+    let Some(psvts) = page_value(&html, "psvts") else { return };
+    st.ticket = Some(Ticket {
+        book: id.to_string(),
+        uid,
+        psvts,
+        token: page_value(&html, "token").unwrap_or_default(),
+    });
+    st.last_report = 0;
+    report(st, id, true);
 }
 
 /// 把进度报回去。不等结果。
@@ -1369,6 +1900,7 @@ fn on_position(st: &mut State, page: &str, name: &str, at: (u32, u32), end: (u32
     rd.when = now();
     st.saved.last = Some(id.clone());
     save(st);
+    ticket_fetch(st, &id, ch.uid);
     report(st, &id, false);
     push_cards(st);
     // 页脚的百分比变了才说。电子纸刷一次很慢。
@@ -1518,15 +2050,27 @@ fn login_fail(st: &mut State, why: &str) {
     qapp::changed("login");
 }
 
+/// 把登录拿到的 token 换成网页的 cookie。服务端设的 cookie 在 take_cookies 里收了。
+fn session_init(st: &mut State, vid: &str, access: &str, refresh: &str) {
+    let vid_num: Value = vid.parse::<i64>().map(|n| json!(n)).unwrap_or(json!(vid));
+    let _ = send(
+        st,
+        "POST",
+        "/web/login/session/init",
+        Some(&json!({ "vid": vid_num, "pf": 0, "skey": access, "rt": refresh })),
+        &format!("{BASE}/"),
+    );
+}
+
 fn login_done(st: &mut State, vid: &str, access: &str, refresh: &str) {
-    st.saved.cookies.insert("wr_vid".into(), vid.to_string());
-    st.saved
-        .cookies
-        .insert("wr_skey".into(), access.to_string());
+    // 服务端设了的 cookie 说了算（session/init 设的）。没设的才自己拼。
+    let c = &mut st.saved.cookies;
+    c.entry("wr_vid".into()).or_insert_with(|| vid.to_string());
+    c.entry("wr_skey".into()).or_insert_with(|| access.to_string());
     if !refresh.is_empty() {
-        st.saved.cookies.insert("wr_rt".into(), proto::uri(refresh));
+        c.entry("wr_rt".into()).or_insert_with(|| proto::uri(refresh));
     }
-    st.saved.cookies.insert("wr_ql".into(), "0".into());
+    c.entry("wr_ql".into()).or_insert_with(|| "0".into());
     st.saved.skey_at = now();
     login_stop(st);
     save(st);
@@ -1567,7 +2111,11 @@ fn login_reply(st: &mut State, result: Result<Reply>) {
             if vid.is_empty() || vid == "null" || access.is_empty() {
                 return login_fail(st, "登录回来的东西不全。再试一次。");
             }
-            return login_done(st, &vid, access, refresh);
+            // 把 token 换成网页的 cookie（docs/weread-research.md 1.2 第 5 步）。原来只是自己拼 cookie，
+            // 续期总是回 -12013，过几个小时就要重新扫码（11-29 真机）。换不成就照旧用自己拼的。
+            let (access, refresh) = (access.to_string(), refresh.to_string());
+            session_init(st, &vid, &access, &refresh);
+            return login_done(st, &vid, &access, &refresh);
         }
         match v["logicCode"].as_str().unwrap_or("") {
             "LOGIN_TIMEOUT" => login_expired(st),
@@ -1609,15 +2157,7 @@ fn login_reply(st: &mut State, result: Result<Reply>) {
             .ok_or_else(|| anyhow!("登录没成：{}。", brief(&r)))?
             .to_string();
         let refresh = w["refreshToken"].as_str().unwrap_or("").to_string();
-        // 把 token 换成网页的 cookie。服务端设的 cookie 在 take_cookies 里收了。
-        let vid_num: Value = vid.parse::<i64>().map(|n| json!(n)).unwrap_or(json!(vid));
-        let _ = send(
-            st,
-            "POST",
-            "/web/login/session/init",
-            Some(&json!({ "vid": vid_num, "pf": 0, "skey": access, "rt": refresh })),
-            &format!("{BASE}/"),
-        );
+        session_init(st, &vid, &access, &refresh);
         Ok((vid, access, refresh))
     })();
     match done {
@@ -1632,11 +2172,14 @@ fn logout(st: &mut State) {
     drop_session(st);
     st.saved.shelf.clear();
     st.saved.shelf_at = 0;
+    st.saved.others.clear();
     st.saved.books.clear();
     st.saved.last = None;
     for k in std::mem::take(&mut st.saved.cached) {
         let _ = host::data_delete(&k);
     }
+    st.saved.kept.clear();
+    st.ticket_tried = None;
     for k in std::mem::take(&mut st.covers) {
         let _ = host::data_delete(&k);
     }
@@ -1646,6 +2189,9 @@ fn logout(st: &mut State) {
     st.errors.clear();
     st.shelf_busy = false;
     st.shelf_fresh = 0;
+    st.search = Search::default();
+    st.search_wait = None;
+    st.peek = None;
     save(st);
 }
 
@@ -1727,6 +2273,17 @@ fn login_page(st: &mut State) -> Page {
 
 /// 书架上一本书旁边的短字。
 fn shelf_note(st: &State, b: &Book) -> String {
+    let note = read_state(st, b);
+    if kept_done(st, &b.id) {
+        format!("{note} · 已下载")
+    } else if st.saved.kept.contains_key(&b.id) {
+        format!("{note} · 在下载")
+    } else {
+        note
+    }
+}
+
+fn read_state(st: &State, b: &Book) -> String {
     let p = pct_of(st, b);
     if p >= 100 {
         "读完了".into()
@@ -1779,7 +2336,8 @@ fn shelf_page(st: &mut State) -> Page {
         Some(b) => format!("书架上有 {n} 本书。第一本是《{}》。", b.title),
         None => "书架上还没有书。".to_string(),
     };
-    Page::new("", "书架", Node::covers(entries).empty("书架上还没有书。").unit("本")).with_spoken(spoken)
+    let list = Node::covers(entries).empty("书架上还没有书。").unit("本");
+    Page::new("", "书架", Node::col(vec![list, Node::link("搜索书", "search")])).with_spoken(spoken)
 }
 
 /// 「第 6 篇」。
@@ -1793,7 +2351,7 @@ fn reader_page(st: &mut State, a: &Address) -> Page {
         return signed_out("微信读书").with_parent("shelf");
     }
     let Some(book) = book_of(st, &id) else {
-        return Page::failed("微信读书", "没有这本书\n书架上没有这本书。回书架看一下。").with_parent("shelf");
+        return Page::failed("微信读书", "没有这本书\n书架上没有这本书。回书架看一下，或者搜索这本书。").with_parent("shelf");
     };
     let err_key = format!("book:{id}");
     let ready = st.saved.books.get(&id).and_then(|rd| {
@@ -1805,7 +2363,8 @@ fn reader_page(st: &mut State, a: &Address) -> Page {
         if let Some(e) = st.errors.remove(&err_key) {
             return Page::failed(&book.title, format!("没取到这本书\n{e}")).with_parent("shelf");
         }
-        let busy = st.job.as_ref().is_some_and(|j| j.book.id == id);
+        // 正在下载的那一步不算：它取的是别的章。读的这一章先取，下载等它。
+        let busy = st.job.as_ref().is_some_and(|j| j.book.id == id && !j.keep);
         if !busy {
             if let Err(e) = job_begin(st, book.clone()) {
                 return Page::failed(&book.title, format!("没取到这本书\n{e}")).with_parent("shelf");
@@ -1840,13 +2399,26 @@ fn reader_page(st: &mut State, a: &Address) -> Page {
         Node::fill(),
         Node::text(format!("{}%", rd.pct)).size(Size::Small).tone(Tone::Soft),
     ]);
+    let mut hand = vec![
+        Node::link("目录", toc_addr(&id)),
+        Node::progress(rd.pct as f32 / 100.0).label(format!("{}，共 {n} 篇", nth(rd.at))),
+    ];
+    // 下载整本书：下完了没网也能读。公众号的文章不下。
+    match keep_label(st, &id) {
+        Some((value, label)) => {
+            hand.push(Node::progress(value).label(label));
+            if st.saved.kept.get(&id).is_some_and(|k| k.gave_up) {
+                hand.push(Node::action("接着下载", "weread.download", json!({ "book": id })));
+            }
+            hand.push(Node::action("删除下载", "weread.undownload", json!({ "book": id })));
+        }
+        None if !is_mp(&id) => hand.push(Node::action("下载整本书", "weread.download", json!({ "book": id }))),
+        None => {}
+    }
     Page::new("", &book.title, Node::col(vec![text, foot]).gap(Gap::None))
         .with_parent("shelf")
         .bare()
-        .hand(vec![
-            Node::link("目录", toc_addr(&id)),
-            Node::progress(rd.pct as f32 / 100.0).label(format!("{}，共 {n} 篇", nth(rd.at))),
-        ])
+        .hand(hand)
         .with_spoken(format!("《{}》，{}，读了 {}%。", book.title, ch.title, rd.pct))
 }
 
@@ -1857,7 +2429,7 @@ fn toc_page(st: &mut State, a: &Address) -> Page {
         return signed_out("目录").with_parent(parent);
     }
     let Some(book) = book_of(st, &id) else {
-        return Page::failed("目录", "没有这本书\n书架上没有这本书。回书架看一下。").with_parent("shelf");
+        return Page::failed("目录", "没有这本书\n书架上没有这本书。回书架看一下，或者搜索这本书。").with_parent("shelf");
     };
     let rd = st.saved.books.get(&id).cloned().unwrap_or_default();
     let n = rd.chapters.len();
@@ -1895,6 +2467,146 @@ fn toc_page(st: &mut State, a: &Address) -> Page {
     )
     .with_parent(parent)
     .with_spoken(format!("《{}》的目录，一共 {n} 篇。", book.title))
+}
+
+/// 搜索的页：一个输入框，一个按钮。键盘是系统的。按钮调能力时，系统把输入框的值当参数 `q` 带过去。
+fn search_page() -> Page {
+    Page::new(
+        "",
+        "搜索书",
+        Node::col(vec![
+            Node::input("q").label("书名或作者").hint("拼音或英文，例如 xiaowangzi"),
+            Node::text("键盘只有字母、数字和符号，不能打中文。书名和作者写拼音，或者写英文。").tone(Tone::Soft),
+            Node::action("搜索", "weread.search", json!({})).primary(),
+        ]),
+    )
+    .with_parent("shelf")
+    .with_spoken("写上书名或作者的拼音，再点搜索。")
+}
+
+const FOUND_TITLE: &str = "搜到的书";
+
+/// 搜到的书：一本一条，点了去这本书的介绍页。
+/// 参数 `from` 是人已经看到了几本：手里的不比它多、后面还有时，再取 20 本。不写是 0。
+fn found_page(st: &mut State, a: &Address) -> Page {
+    let q = a.get("q").unwrap_or("").trim().to_string();
+    if q.is_empty() {
+        return Page::failed(FOUND_TITLE, "没有要搜的字\n回上一层，写上书名或作者再搜。").with_parent("search");
+    }
+    let seen = a.get("from").and_then(|n| n.parse::<usize>().ok()).unwrap_or(0);
+    let have = st.search.q == q;
+    if !have || (st.search.books.len() <= seen && st.search.more) {
+        // 还没搜，或者人要看后面的。
+        if let Some(e) = st.errors.remove(&format!("found:{q}")) {
+            return Page::failed(FOUND_TITLE, format!("没搜成\n{e}")).with_parent("search");
+        }
+        if !st.search_wait.as_ref().is_some_and(|w| w.q == q) {
+            let from = if have { st.search.books.len() } else { 0 };
+            if let Err(e) = search_begin(st, &q, from, &a.tail()) {
+                return Page::failed(FOUND_TITLE, format!("没搜成\n{e}")).with_parent("search");
+            }
+        }
+        return Page::waiting(FOUND_TITLE, format!("在搜「{q}」。几秒钟。")).with_parent("search");
+    }
+    st.errors.remove(&format!("found:{q}"));
+    let s = &st.search;
+    let entries: Vec<Entry> = s
+        .books
+        .iter()
+        .map(|b| {
+            let mut e = Entry::new(b.title.clone()).go(book_addr(&b.id, Some(&q)));
+            if !b.author.is_empty() {
+                e = e.sub(b.author.clone());
+            }
+            match rating_note(b) {
+                Some(n) => e.note(n),
+                None => e,
+            }
+        })
+        .collect();
+    let n = entries.len();
+    let mut items = vec![
+        Node::row(vec![
+            Node::text(format!("「{q}」")).size(Size::Large).bold(),
+            Node::fill(),
+            Node::text(format!("一共 {} 本", s.total)).size(Size::Small).tone(Tone::Soft),
+        ]),
+        Node::list(entries).empty("没有搜到书。换几个字再搜。").unit("本"),
+    ];
+    if s.more {
+        let next = Address::new("found").with("q", &q).with("from", n).tail();
+        items.push(Node::link(&format!("再取 {SEARCH_COUNT} 本"), next));
+    }
+    let spoken = match s.books.first() {
+        Some(b) => format!("搜「{q}」，一共 {} 本，这里有 {n} 本。第一本是《{}》。", s.total, b.title),
+        None => format!("没有搜到「{q}」。"),
+    };
+    Page::new("", FOUND_TITLE, Node::col(items)).with_parent("search").with_spoken(spoken)
+}
+
+const BOOK_TITLE: &str = "书的介绍";
+
+/// 一本书的介绍：封面、书名、作者、推荐值、出版社、简介，和「开始读」。
+/// 内容是最近一次搜索的结果。结果不在了（重启过）时，只有书名和作者。
+fn book_page(st: &mut State, a: &Address) -> Page {
+    let id = a.get("id").unwrap_or("").to_string();
+    let parent = match a.get("q").filter(|q| !q.is_empty()) {
+        Some(q) => found_addr(q),
+        None => "shelf".to_string(),
+    };
+    let found = st.search.books.iter().find(|b| b.id == id).cloned().or_else(|| {
+        book_of(st, &id).map(|b| Found { id: b.id, title: b.title, author: b.author, cover: b.cover, ..Default::default() })
+    });
+    let Some(b) = found else {
+        return Page::failed(BOOK_TITLE, "没有这本书的介绍\n回上一层，再搜索一次。").with_parent(parent);
+    };
+    let alt = format!("《{}》的封面", b.title);
+    let key = cover_key(&id);
+    let image = if st.covers.contains(&key) {
+        Some(Node::image_file(key, alt))
+    } else if let Some(jpeg) = st.peek.as_ref().filter(|p| p.id == id).and_then(|p| p.jpeg.as_ref()) {
+        Some(Node::image_bytes("image/jpeg", jpeg, alt))
+    } else {
+        // 封面还没有：现在去取，取到了说这一页变了。
+        if !b.cover.is_empty() && !st.cover_failed.contains(&id) {
+            st.peek = Some(Peek { id: id.clone(), url: b.cover.clone(), addr: a.tail(), jpeg: None });
+            covers_next(st);
+        }
+        None
+    };
+    let mut about = vec![Node::text(b.title.clone()).size(Size::Large).bold()];
+    let mut spoken = format!("《{}》", b.title);
+    if !b.author.is_empty() {
+        about.push(Node::text(b.author.clone()));
+        spoken.push_str(&format!("，作者{}", b.author));
+    }
+    if !b.translator.is_empty() {
+        about.push(Node::text(format!("{} 译", b.translator)));
+    }
+    if let Some(r) = rating_note(&b) {
+        about.push(Node::text(format!("推荐值 {r}")));
+        spoken.push_str(&format!("，推荐值 {r}"));
+    }
+    if !b.publisher.is_empty() {
+        about.push(Node::text(b.publisher.clone()).size(Size::Small).tone(Tone::Soft));
+    }
+    spoken.push('。');
+    let mut items: Vec<Node> = image.into_iter().collect();
+    items.extend(about);
+    let intro: Vec<String> = b.intro.lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect();
+    if intro.is_empty() {
+        items.push(Node::fill());
+    } else {
+        // 简介可能比一屏长：交给长文字的控件，放不下归它。
+        items.push(Node::long_text(format!("intro-{id}"), intro, 0, 0));
+    }
+    if logged_in(st) {
+        items.push(Node::action("开始读", "weread.open", json!({ "book": id })).primary());
+    } else {
+        items.push(Node::text("登录以后才能读这本书。").tone(Tone::Soft));
+        items.push(Node::link("扫码登录", "login").primary());
+    }
+    Page::new("", BOOK_TITLE, Node::col(items)).with_parent(parent).with_spoken(spoken)
 }
 
 // ───────────────────────── 家上的两张常驻卡 ─────────────────────────
@@ -2084,6 +2796,7 @@ fn on_event(v: &Value) {
                 }
             }
             Some("timer") if tag == "login_deadline" => login_expired(st),
+            Some("timer") if tag == "keep" => keep_next(st),
             Some("http") => on_http(st, tag, Reply::parse(v)),
             Some("position") => {
                 if let Event::Position { page, name, para, ch, end_para, end_ch } = Event::parse(v) {
@@ -2164,9 +2877,9 @@ impl Capability for Open {
     fn spec(&self) -> ToolSpec {
         ToolSpec::new(
             "weread.open",
-            "打开微信读书书架上的一本书接着读",
+            "打开微信读书书架上的一本书接着读，或打开刚搜到的一本书",
             json!({ "type": "object", "properties": {
-                "book": { "type": "string", "description": "书的编号、书名，或者书名里的几个字。不写就是上次读的那本" },
+                "book": { "type": "string", "description": "书架上的书：编号、书名，或者书名里的几个字。刚搜到的书：编号。不写就是上次读的那本" },
                 "chapter": { "type": "string", "description": "去哪一章：章的编号，或者章名里的几个字。不写就接着上次的地方" }
             } }),
         )
@@ -2190,6 +2903,9 @@ impl Capability for Open {
             }
             let book = if want.is_empty() {
                 current(st).or_else(|| st.saved.shelf.first().cloned())
+            } else if let Some(b) = book_of(st, &want).or_else(|| adopt(st, &want)) {
+                // 编号对上了：书架上的，从搜索打开过的，或刚搜到的。
+                Some(b)
             } else {
                 if st.saved.shelf.is_empty() {
                     fetch_shelf(st)?;
@@ -2234,6 +2950,32 @@ impl Capability for Open {
                 Effect::None,
             ))
         })
+    }
+}
+
+struct SearchCap;
+impl Capability for SearchCap {
+    fn spec(&self) -> ToolSpec {
+        ToolSpec::new(
+            "weread.search",
+            "在微信读书里搜索书，去搜到的书那一页",
+            json!({ "type": "object", "required": ["q"], "properties": {
+                "q": { "type": "string", "description": "书名或作者。可以写拼音" }
+            } }),
+        )
+        .risk(Risk::Remote)
+        .preview("在微信读书里搜索「{q}」")
+        .intent("搜索 书 {q:text}")
+        .intent("微信读书 搜索 {q:text}")
+    }
+    fn call(&self, args: Value) -> Result<Outcome> {
+        let q = args["q"].as_str().unwrap_or("").trim().to_string();
+        if q.is_empty() {
+            bail!("还没有写要搜的字。写上书名或作者再搜。");
+        }
+        // 联网在「搜到的书」那一页做：那一页先报在等。
+        qapp::go(&found_addr(&q));
+        Ok(Outcome::silent(json!({ "q": q }), format!("在微信读书里搜索「{q}」"), Effect::None))
     }
 }
 
@@ -2289,6 +3031,96 @@ impl Capability for ChapterCap {
     }
 }
 
+/// 能力里的 `book`：书的编号，或书架上一本书完整的书名。
+fn book_arg(st: &State, args: &Value) -> Result<Book> {
+    let want = args["book"].as_str().unwrap_or("").trim().trim_matches(['《', '》']).to_string();
+    book_of(st, &want)
+        .or_else(|| st.saved.shelf.iter().find(|b| b.title == want).cloned())
+        .ok_or_else(|| anyhow!("书架上没有这本书。"))
+}
+
+struct DownloadCap;
+impl Capability for DownloadCap {
+    fn spec(&self) -> ToolSpec {
+        ToolSpec::new(
+            "weread.download",
+            "把微信读书里的一本书整本下载到这台设备上，没网也能读",
+            json!({ "type": "object", "required": ["book"], "properties": {
+                "book": { "type": "string", "description": "书的编号，或书架上完整的书名" }
+            } }),
+        )
+        .risk(Risk::Remote)
+        .preview("把《{book}》下载到这台设备上")
+        .intent("下载 {book:text}")
+    }
+    fn call(&self, args: Value) -> Result<Outcome> {
+        with(|st| {
+            if !logged_in(st) {
+                bail!("微信读书还没登录。");
+            }
+            let book = book_arg(st, &args)?;
+            if is_mp(&book.id) {
+                bail!("公众号的文章不能下载。");
+            }
+            let used: u64 = st.saved.kept.values().map(|k| k.bytes).sum();
+            if !st.saved.kept.contains_key(&book.id) && used >= KEEP_BYTES {
+                bail!("这台设备上下载的书太多了。先删掉一本书的下载。");
+            }
+            // 停了的（太勤、目录取不到、满了）：人再点一次，从停下的地方接着下。
+            let k = st.saved.kept.entry(book.id.clone()).or_default();
+            k.gave_up = false;
+            k.stopped.clear();
+            save(st);
+            keep_next(st);
+            qapp::changed(&reader_addr(&book.id));
+            qapp::changed("shelf");
+            Ok(Outcome::silent(
+                json!({ "book": book.title, "id": book.id }),
+                format!("在下载《{}》。下完了没网也能读。", book.title),
+                Effect::None,
+            ))
+        })
+    }
+}
+
+struct UndownloadCap;
+impl Capability for UndownloadCap {
+    fn spec(&self) -> ToolSpec {
+        ToolSpec::new(
+            "weread.undownload",
+            "删除一本书在这台设备上的下载，腾出地方。书还在书架上，联网还能读",
+            json!({ "type": "object", "required": ["book"], "properties": {
+                "book": { "type": "string", "description": "书的编号，或书架上完整的书名" }
+            } }),
+        )
+        .risk(Risk::Local)
+        .preview("删除《{book}》的下载")
+    }
+    fn call(&self, args: Value) -> Result<Outcome> {
+        with(|st| {
+            let book = book_arg(st, &args)?;
+            if st.saved.kept.remove(&book.id).is_none() {
+                bail!("《{}》没有下载。", book.title);
+            }
+            // 正在下它：停下。
+            if st.job.as_ref().is_some_and(|j| j.keep && j.book.id == book.id) {
+                st.job = None;
+                st.pending.retain(|k, _| !k.starts_with("job:"));
+                keep_later(st, KEEP_GAP);
+            }
+            evict(st);
+            save(st);
+            qapp::changed(&reader_addr(&book.id));
+            qapp::changed("shelf");
+            Ok(Outcome::silent(
+                json!({ "book": book.title, "id": book.id }),
+                format!("删除了《{}》的下载。", book.title),
+                Effect::None,
+            ))
+        })
+    }
+}
+
 struct LoginCap;
 impl Capability for LoginCap {
     fn spec(&self) -> ToolSpec {
@@ -2338,13 +3170,19 @@ impl Capability for Logout {
 qapp::main!(|app| {
     app.add(ShelfCap);
     app.add(Open);
+    app.add(SearchCap);
     app.add(ChapterCap);
+    app.add(DownloadCap);
+    app.add(UndownloadCap);
     app.add(LoginCap);
     app.add(Logout);
     app.page("login", |_| with(login_page));
     app.page("shelf", |_| with(shelf_page));
     app.page("reader", |a| with(|st| reader_page(st, a)));
     app.page("toc", |a| with(|st| toc_page(st, a)));
+    app.page("search", |_| search_page());
+    app.page("found", |a| with(|st| found_page(st, a)));
+    app.page("book", |a| with(|st| book_page(st, a)));
     // 入口：没登录去登录，登录了去书架。家上「接着读」写完整的地址，不走这里。
     app.entry(|| with(|st| if logged_in(st) { "shelf" } else { "login" }.to_string()));
     app.on_event(on_event);

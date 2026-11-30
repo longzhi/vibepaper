@@ -6,7 +6,8 @@
 
 app 这头：设置项 WEREAD_BASE 写 http://10.0.2.2:8765（QEMU 里宿主机的地址）。
 登录：第三次问就算扫了、在手机上点了确认。之后的请求要带登录得到的 cookie。
-封面：书架的数据里没有封面的地址，所以 app 不取封面。
+封面：书架和搜索的数据里没有封面的地址，所以 app 不取封面。
+搜索：不用登录。搜什么字都回同样的 4 本，说后面还有；带 maxIdx 的那一次回另外 2 本。
 """
 import json, os, sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -42,6 +43,8 @@ class H(BaseHTTPRequestHandler):
             if polls["n"] < 3:
                 return self.reply({"succeed": False, "logicCode": "WAIT"})
             return self.reply({"succeed": True, "webLoginVid": 7788, "accessToken": "SKEY1", "refreshToken": "RT"})
+        if p.startswith("/web/search/global"):
+            return self.reply(read("search-more.json" if "maxIdx=" in p else "search.json"))
         if p.startswith("/web/") and not self.authed():
             return self.reply({"errCode": -2012, "errMsg": "登录超时"})
         if p.startswith("/web/shelf/sync"):

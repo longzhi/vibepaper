@@ -157,6 +157,33 @@ fn shelf_json(covers: bool) -> Value {
     })
 }
 
+/// 搜到的、不在书架上的一本书。
+const FOUND: &str = "3300180150";
+const FOUND_READER: &str = "reader?book=3300180150";
+const FOUND_BOOK: &str = "book?id=3300180150&q=xiaowangzi";
+
+/// 搜索「xiaowangzi」的回复，照 /web/search/global 的样子。一共 6 本：第一次给 4 本，说后面还有；第二次给 2 本。
+/// 简介是这里自己写的短字，不是书的原文。
+fn search_json(more: bool, covers: bool) -> Value {
+    let cover = |name: &str| if covers { format!("https://cdn.example/cover/{name}.jpg") } else { String::new() };
+    let book = |idx: i64, info: Value| json!({ "bookInfo": info, "searchIdx": idx, "type": 0 });
+    if more {
+        return json!({ "books": [
+            book(5, json!({ "bookId": "3300212806", "title": "小王子（旅法译者翻译）", "author": "[法]圣埃克苏佩里", "translator": "张媛媛", "format": "epub", "newRating": 957, "newRatingCount": 310, "newRatingDetail": { "title": "神作" }, "intro": "法语直接译成中文的一个译本。" })),
+            book(6, json!({ "bookId": "3300191483", "title": "The Little Prince《小王子》英文原版", "author": "Antoine de Saint-Exupéry", "format": "epub", "newRating": 810, "newRatingDetail": { "title": "" }, "intro": "英文版。" }))
+        ], "parts": ["xiaowangzi"], "totalCount": 6, "hasMore": 0 });
+    }
+    json!({ "books": [
+        book(1, json!({ "bookId": FOUND, "title": "小王子（名家名人译）", "author": "[法] 圣埃克苏佩里", "translator": "李玉民", "cover": cover("xwz"), "publisher": "团结出版社", "format": "epub", "payType": 4097, "finished": 1, "newRating": 904, "newRatingCount": 1742, "newRatingDetail": { "title": "神作" },
+            "intro": "一个飞行员的飞机坏在沙漠里。他在那里遇到一个从很小的星球来的孩子。\n      孩子讲了他的星球、他的花，和他路上见过的大人。\n   这本书很短，孩子和大人都读。" })),
+        book(2, json!({ "bookId": "43318721", "title": "小王子（中英文对照版）", "author": "[法]安东尼·德·圣埃克苏佩里", "translator": "丁克霞", "cover": cover("none"), "publisher": "北京时代华文书局", "format": "epub", "newRating": 905, "newRatingCount": 88, "newRatingDetail": { "title": "神作" }, "intro": "中文和英文对照着排。" })),
+        book(3, json!({ "bookId": "40133525", "title": "小王子（全彩英文版）", "author": "[法]安托万·德·圣埃克苏佩里", "publisher": "江苏凤凰文艺出版社", "format": "epub", "newRating": 0, "intro": "" })),
+        book(4, json!({ "bookId": BOOK, "title": "朝花夕拾", "author": "鲁迅", "format": "epub", "newRating": 921, "newRatingDetail": { "title": "" }, "intro": "鲁迅回忆小时候和年轻时候的十篇文章。" })),
+        // 没有编号的不要。
+        json!({ "bookInfo": { "title": "坏的一条" }, "searchIdx": 9 })
+    ], "parts": ["xiaowangzi"], "totalCount": 6, "hasMore": 1 })
+}
+
 /// 一个听话的服务端：登录了的请求都给，章节正文按真的格式编。
 fn server(skey: Arc<StdMutex<String>>, covers: bool) -> impl Fn(&Value) -> Result<Reply> + Send + 'static {
     move |req| {
@@ -165,7 +192,7 @@ fn server(skey: Arc<StdMutex<String>>, covers: bool) -> impl Fn(&Value) -> Resul
         if let Some(name) = url.strip_prefix("https://cdn.example/cover/") {
             assert_eq!(header(req, "Cookie"), "", "封面在别的主机上，不带 cookie");
             let body = match name {
-                "zhaohua.jpg" => [vec![0xff, 0xd8, 0xff, 0xe0], vec![0u8; 64]].concat(),
+                "zhaohua.jpg" | "xwz.jpg" => [vec![0xff, 0xd8, 0xff, 0xe0], vec![0u8; 64]].concat(),
                 "big.jpg" => [vec![0xff, 0xd8], vec![0u8; COVER_MAX]].concat(),
                 _ => return Ok(Reply { status: 404, headers: vec![], body: vec![] }),
             };
@@ -184,6 +211,18 @@ fn server(skey: Arc<StdMutex<String>>, covers: bool) -> impl Fn(&Value) -> Resul
             ));
             return Ok(r);
         }
+        if let Some(query) = path.strip_prefix("/web/search/global?") {
+            assert_eq!(header(req, "Cookie"), "", "搜索不用登录，不带 cookie");
+            assert_eq!(header(req, "Referer"), format!("{BASE}/"));
+            if !query.starts_with("keyword=xiaowangzi") {
+                return out(json!({ "books": [], "totalCount": 0, "hasMore": 0 }));
+            }
+            return match query.strip_prefix("keyword=xiaowangzi") {
+                Some("") => out(search_json(false, covers)),
+                Some("&maxIdx=4&count=20") => out(search_json(true, covers)),
+                other => panic!("没想到的搜索 {other:?}"),
+            };
+        }
         if path.starts_with("/web/") && !authed {
             return out(json!({ "errCode": -2012, "errMsg": "登录超时" }));
         }
@@ -191,20 +230,21 @@ fn server(skey: Arc<StdMutex<String>>, covers: bool) -> impl Fn(&Value) -> Resul
             return out(shelf_json(covers));
         }
         if path.starts_with("/web/book/chapterInfos") {
-            assert_eq!(body_of(req)["bookIds"][0], BOOK);
+            let id = body_of(req)["bookIds"][0].as_str().unwrap_or("").to_string();
+            assert!([BOOK, FOUND].contains(&id.as_str()), "{id}");
             let list: Vec<Value> = CHAPTERS
                 .iter()
                 .enumerate()
                 .map(|(i, (uid, title))| json!({ "chapterUid": uid, "chapterIdx": i + 1, "title": title }))
                 .collect();
-            return out(json!({ "data": [{ "bookId": BOOK, "updated": list }] }));
+            return out(json!({ "data": [{ "bookId": id, "updated": list }] }));
         }
         if path.starts_with("/web/book/getProgress") {
             return out(json!({ "book": { "chapterUid": 124, "chapterIdx": 7, "chapterOffset": 0, "progress": 37 } }));
         }
         if path.starts_with("/web/reader/") {
             // 地址是散列过的编号：书 k 章。
-            assert!(path.starts_with(&format!("/web/reader/{}k", proto::e(BOOK))), "{path}");
+            assert!([BOOK, FOUND].iter().any(|id| path.starts_with(&format!("/web/reader/{}k", proto::e(id)))), "{path}");
             return Ok(Reply { status: 200, headers: vec![], body: br#"<html><script>window.__INITIAL_STATE__={"reader":{"psvts":"abc123ps","pclts":"x","token":"tok9"}};(function(){})()</script></html>"#.to_vec() });
         }
         if let Some(name) = path.strip_prefix("/web/book/chapter/") {
@@ -225,7 +265,7 @@ fn server(skey: Arc<StdMutex<String>>, covers: bool) -> impl Fn(&Value) -> Resul
             assert_eq!(b["s"].as_str().unwrap(), proto::sign(&proto::sorted_query(&fields)), "签名不对");
             assert_eq!(b["ps"], "abc123ps");
             assert_eq!(b["pc"].as_str().unwrap(), proto::e(&b["ct"].to_string()));
-            assert_eq!(b["b"].as_str().unwrap(), proto::e(BOOK));
+            assert!([BOOK, FOUND].iter().any(|id| b["b"].as_str() == Some(proto::e(id).as_str())));
             let (uid, title) = CHAPTERS
                 .iter()
                 .find(|(uid, _)| b["c"].as_str() == Some(proto::e(&uid.to_string()).as_str()))
@@ -349,6 +389,37 @@ fn entry_goes_to_login_then_scan_then_shelf() {
     // 存下来了：重新起来还是登录着的，入口去书架。
     restart();
     assert_eq!(page_at("").unwrap().ref_, "shelf");
+}
+
+#[test]
+fn login_turns_the_tokens_into_web_cookies_and_keeps_what_the_server_set() {
+    let _g = fresh();
+    let inner = login_server(Arc::new(StdMutex::new(2)));
+    let inits = Arc::new(StdMutex::new(Vec::<Value>::new()));
+    let i2 = inits.clone();
+    net::test::set(move |req: &Value| {
+        if url_of(req).ends_with("/web/login/session/init") {
+            i2.lock().unwrap().push(body_of(req));
+            let mut r = net::test::json_reply(json!({ "success": 1 }));
+            r.headers.push(("set-cookie".into(), "wr_skey=SKEY1; Path=/; Domain=.weread.qq.com; HttpOnly".into()));
+            r.headers.push(("set-cookie".into(), "wr_rt=WEB_RT; Path=/; Domain=.weread.qq.com; HttpOnly".into()));
+            return Ok(r);
+        }
+        inner(req)
+    });
+    page_at("");
+    timer("login_begin");
+    timer("login");
+    pump();
+    // 扫码登录拿到的 token 换了一次网页的 cookie，带着 vid、skey、rt。
+    let sent = inits.lock().unwrap().clone();
+    assert_eq!(sent.len(), 1);
+    assert_eq!((sent[0]["vid"].clone(), sent[0]["skey"].clone(), sent[0]["rt"].clone()), (json!(7788), json!("SKEY1"), json!("R/T=")));
+    // 服务端设的 wr_rt 留着，不拿自己拼的盖掉。
+    with(|st| {
+        assert_eq!(st.saved.cookies["wr_rt"], "WEB_RT");
+        assert_eq!(st.saved.cookies["wr_vid"], "7788");
+    });
 }
 
 #[test]
@@ -620,11 +691,15 @@ fn rate_limit_stops_and_tells_the_person() {
 #[test]
 fn capabilities_are_declared_under_the_app_name() {
     let _g = fresh();
-    let specs = [ShelfCap.spec(), Open.spec(), ChapterCap.spec(), LoginCap.spec(), Logout.spec()];
-    assert_eq!(specs.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["weread.shelf", "weread.open", "weread.chapter", "weread.login", "weread.logout"]);
+    let specs = [ShelfCap.spec(), Open.spec(), ChapterCap.spec(), LoginCap.spec(), Logout.spec(), SearchCap.spec(), DownloadCap.spec(), UndownloadCap.spec()];
+    assert_eq!(
+        specs.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(),
+        ["weread.shelf", "weread.open", "weread.chapter", "weread.login", "weread.logout", "weread.search", "weread.download", "weread.undownload"]
+    );
     assert!(specs.iter().all(|s| !s.description.is_empty()));
-    assert_eq!(specs.iter().map(|s| s.page.as_deref()).collect::<Vec<_>>(), [None, None, None, Some("login"), None]);
-    assert_eq!((specs[2].risk, specs[3].risk), (Risk::Local, Risk::Local));
+    assert_eq!(specs.iter().map(|s| s.page.as_deref()).collect::<Vec<_>>(), [None, None, None, Some("login"), None, None, None, None]);
+    assert_eq!((specs[2].risk, specs[3].risk, specs[5].risk), (Risk::Local, Risk::Local, Risk::Remote));
+    assert_eq!((specs[6].risk, specs[7].risk), (Risk::Remote, Risk::Local));
     // 没登录时说清楚要做什么。
     net::test::set(|_| bail!("不该联网"));
     let e = ShelfCap.call(json!({})).unwrap_err().to_string();
@@ -668,6 +743,453 @@ fn covers_are_fetched_one_at_a_time_and_only_small_jpegs_are_kept() {
     assert_eq!(covers(), 3);
     // 接着读的那一本有封面：家上的卡是图卡。
     with(|st| assert!(matches!(card_now(st).body, CardBody::Image { .. })));
+}
+
+fn searches() -> Vec<String> {
+    net::test::log().iter().map(url_of).filter(|u| u.contains("/web/search/")).map(|u| u.replace(BASE, "")).collect()
+}
+
+#[test]
+fn search_page_has_one_input_and_the_button_calls_the_capability() {
+    let _g = fresh();
+    net::test::set(|_| bail!("不该联网"));
+    let p = page_at("search").unwrap();
+    assert_eq!((p.ref_.as_str(), p.title.as_str(), p.parent.as_deref(), p.bare), ("search", "搜索书", Some("shelf"), false));
+    assert!(p.state.is_normal() && !p.spoken.is_empty());
+    let Node::Col { items, .. } = &p.tree else { panic!("不是一列") };
+    let inputs: Vec<&Node> = items.iter().filter(|n| matches!(n, Node::Input { .. })).collect();
+    assert_eq!(inputs, [&Node::input("q").label("书名或作者").hint("拼音或英文，例如 xiaowangzi")]);
+    assert!(p.lines().join("").contains("不能打中文"), "{:?}", p.lines());
+    // 按钮不带参数：系统把输入框的值当参数 q 带过去。
+    assert_eq!(p.doings(), vec![("搜索".to_string(), Do::call("weread.search", json!({})))]);
+    // 没写字：用人话说。不联网，哪也不去。
+    for args in [json!({}), json!({ "q": "   " })] {
+        assert_eq!(call_cap("weread.search", args.clone())["isError"], true);
+        assert_eq!(SearchCap.call(args).unwrap_err().to_string(), "还没有写要搜的字。写上书名或作者再搜。");
+    }
+    assert!(went().is_empty() && net::test::log().is_empty());
+    // 写了字：去掉两头的空格，去「搜到的书」那一页。那一页先在等，联网是它发的。
+    net::test::set(good_server());
+    let r = call_cap("weread.search", json!({ "q": "  xiaowangzi " }));
+    assert_eq!(r["isError"], false, "{r}");
+    assert_eq!(went(), vec!["found?q=xiaowangzi".to_string()]);
+    assert_eq!((last_page().ref_.as_str(), waiting(&last_page())), ("found?q=xiaowangzi", Some("在搜「xiaowangzi」。几秒钟。")));
+    assert_eq!(searches().len(), 1);
+    pump();
+    assert_eq!(entries(&last_page()).len(), 4);
+    // 书架上有去搜索的按钮。
+    log_in_directly();
+    page_at("shelf");
+    pump();
+    let p = page_at("shelf").unwrap();
+    assert!(p.doings().contains(&("搜索书".to_string(), Do::go("search"))), "{:?}", p.doings());
+    assert_eq!(entries(&p).len(), 5);
+}
+
+#[test]
+fn found_page_waits_then_lists_then_gets_more() {
+    let _g = fresh();
+    net::test::set(good_server());
+    // 没登录也能搜：这个接口不用登录。
+    let p = page_at("found?q=xiaowangzi").unwrap();
+    assert_eq!(waiting(&p), Some("在搜「xiaowangzi」。几秒钟。"));
+    assert_eq!((p.title.as_str(), p.parent.as_deref()), ("搜到的书", Some("search")));
+    // 还在等时再要一次这一页：不再发一次。
+    assert!(waiting(&page_at("found?q=xiaowangzi").unwrap()).is_some());
+    pump();
+    assert_eq!(searches(), ["/web/search/global?keyword=xiaowangzi"]);
+    let p = last_page();
+    assert_eq!((p.ref_.as_str(), p.parent.as_deref()), ("found?q=xiaowangzi", Some("search")));
+    assert!(p.state.is_normal());
+    let es = entries(&p);
+    assert_eq!(es.iter().map(|e| e.title.as_str()).collect::<Vec<_>>(), ["小王子（名家名人译）", "小王子（中英文对照版）", "小王子（全彩英文版）", "朝花夕拾"]);
+    assert_eq!(es[0].sub.as_deref(), Some("[法] 圣埃克苏佩里"));
+    assert_eq!(es.iter().map(|e| e.note.as_deref()).collect::<Vec<_>>(), [Some("90.4% · 神作"), Some("90.5% · 神作"), None, Some("92.1%")]);
+    assert_eq!(es[0].then, Some(Do::go(FOUND_BOOK)));
+    assert!(p.lines().contains(&"一共 6 本".to_string()), "{:?}", p.lines());
+    assert_eq!(p.spoken, "搜「xiaowangzi」，一共 6 本，这里有 4 本。第一本是《小王子（名家名人译）》。");
+    // 后面还有：一个按钮，去同一页，地址里写着已经看到了 4 本。
+    let more = "found?q=xiaowangzi&from=4";
+    assert_eq!(p.doings().last(), Some(&("再取 20 本".to_string(), Do::go(more))));
+    // 结果在手里：再要这一页不联网。
+    assert!(page_at("found?q=xiaowangzi").unwrap().state.is_normal());
+    assert_eq!(searches().len(), 1);
+    // 多要的那一页：先在等，取到了接在后面。
+    assert!(waiting(&page_at(more).unwrap()).is_some());
+    pump();
+    assert_eq!(searches()[1], "/web/search/global?keyword=xiaowangzi&maxIdx=4&count=20");
+    let p = last_page();
+    assert_eq!((p.ref_.as_str(), entries(&p).len()), (more, 6));
+    assert_eq!(entries(&p)[5].note.as_deref(), Some("81.0%"));
+    assert!(!p.doings().iter().any(|(label, _)| label.starts_with("再取")), "没有更多了");
+    assert_eq!(entries(&page_at("found?q=xiaowangzi").unwrap()).len(), 6);
+    assert_eq!(searches().len(), 2);
+}
+
+#[test]
+fn found_page_says_failed_and_empty_in_plain_words() {
+    let _g = fresh();
+    // 断网：出错，第一行是短的一句。
+    net::test::set(|_| bail!("断网了"));
+    assert!(waiting(&page_at("found?q=xiaowangzi").unwrap()).is_some());
+    pump();
+    let p = last_page();
+    assert_eq!(failed(&p), Some("没搜成\n设备没有连上网。连上 Wi‑Fi 以后再试。"));
+    assert_eq!((p.ref_.as_str(), p.parent.as_deref()), ("found?q=xiaowangzi", Some("search")));
+    // 系统的「再试」是再要一次这一页：app 再去搜。
+    net::test::set(good_server());
+    assert!(waiting(&page_at("found?q=xiaowangzi").unwrap()).is_some());
+    pump();
+    assert_eq!(entries(&last_page()).len(), 4);
+    // 服务端回了错。
+    net::test::set(|_| Ok(net::test::json_reply(json!({ "errCode": -2041, "errMsg": "参数不对" }))));
+    page_at("found?q=abc");
+    pump();
+    assert_eq!(failed(&last_page()), Some("没搜成\n微信读书没有给结果：参数不对（-2041）。"));
+    // 太勤了：停五分钟，这五分钟里不再问。
+    net::test::set(|_| Ok(Reply { status: 499, headers: vec![], body: br#"{"errCode":-2014}"#.to_vec() }));
+    page_at("found?q=abc");
+    pump();
+    assert!(failed(&last_page()).unwrap().contains("太勤了"));
+    assert!(failed(&page_at("found?q=abc").unwrap()).unwrap().contains("太勤了"));
+    assert_eq!(net::test::log().len(), 1);
+    with(|st| st.cool_until = 0);
+    // 一本都没搜到。中文的字在地址里编过码。
+    net::test::set(good_server());
+    let addr = found_addr("小王子");
+    assert!(waiting(&page_at(&addr).unwrap()).is_some());
+    pump();
+    assert_eq!(searches(), ["/web/search/global?keyword=%E5%B0%8F%E7%8E%8B%E5%AD%90"]);
+    let p = last_page();
+    assert!(p.state.is_normal() && entries(&p).is_empty());
+    assert!(p.lines().contains(&"没有搜到书。换几个字再搜。".to_string()), "{:?}", p.lines());
+    assert_eq!(p.spoken, "没有搜到「小王子」。");
+    assert_eq!(p.doings(), vec![]);
+    // 地址里没有要搜的字。
+    assert!(failed(&page_at("found").unwrap()).unwrap().starts_with("没有要搜的字\n"));
+}
+
+#[test]
+fn book_page_shows_what_the_search_gave() {
+    let _g = fresh();
+    net::test::set(server(Arc::new(StdMutex::new("SKEY1".to_string())), true));
+    log_in_directly();
+    page_at("shelf");
+    pump();
+    page_at("found?q=xiaowangzi");
+    pump();
+    // 介绍页：上一层是那一次搜索。封面还没有，这时去取。
+    let p = page_at(FOUND_BOOK).unwrap();
+    assert_eq!((p.ref_.as_str(), p.title.as_str(), p.parent.as_deref(), p.bare), (FOUND_BOOK, "书的介绍", Some("found?q=xiaowangzi"), false));
+    let lines = p.lines();
+    for want in ["小王子（名家名人译）", "[法] 圣埃克苏佩里", "李玉民 译", "推荐值 90.4% · 神作", "团结出版社", "一个飞行员的飞机坏在沙漠里。他在那里遇到一个从很小的星球来的孩子。"] {
+        assert!(lines.contains(&want.to_string()), "少了「{want}」：{lines:?}");
+    }
+    assert!(!lines.join("").contains("（图"));
+    assert_eq!(p.doings(), vec![("开始读".to_string(), Do::call("weread.open", json!({ "book": FOUND })))]);
+    assert_eq!(p.spoken, "《小王子（名家名人译）》，作者[法] 圣埃克苏佩里，推荐值 90.4% · 神作。");
+    // 简介是长文字：三段，段落开头不带空格。
+    let (name, paras, para, ch, ..) = long_text(&p).unwrap();
+    assert_eq!((name.as_str(), paras.len(), para, ch), ("intro-3300180150", 3, 0, 0));
+    assert_eq!(paras[1], "孩子讲了他的星球、他的花，和他路上见过的大人。");
+    // 封面取到了：这一页变了，带着图。只是看介绍的书，封面不存成文件。
+    pump();
+    let p = last_page();
+    assert_eq!(p.ref_, FOUND_BOOK);
+    assert!(p.lines().contains(&"（图：《小王子（名家名人译）》的封面）".to_string()), "{:?}", p.lines());
+    assert!(host::data_read(&cover_key(FOUND)).is_none());
+    // 取不到封面的书：没有图，不再取。
+    let other = "book?id=43318721&q=xiaowangzi";
+    page_at(other);
+    pump();
+    let covers = || net::test::log().iter().filter(|r| url_of(r).contains("/cover/")).count();
+    let n = covers();
+    assert!(!page_at(other).unwrap().lines().join("").contains("（图"));
+    pump();
+    assert_eq!(covers(), n);
+    // 没有推荐值、没有简介的书。
+    let p = page_at("book?id=40133525&q=xiaowangzi").unwrap();
+    assert!(long_text(&p).is_none() && !p.lines().join("").contains("推荐值"));
+    // 看介绍不改存着的数据。
+    with(|st| assert!(st.saved.others.is_empty() && st.saved.books.is_empty()));
+    // 没有这本书的介绍。地址里没有搜索的字时，上一层是书架。
+    let p = page_at("book?id=nope").unwrap();
+    assert!(failed(&p).unwrap().starts_with("没有这本书的介绍\n"));
+    assert_eq!(p.parent.as_deref(), Some("shelf"));
+    // 书架上的书也有介绍页。没登录时不给「开始读」，给「扫码登录」。
+    let p = page_at("book?id=100").unwrap();
+    assert!(p.lines().contains(&"呐喊".to_string()) && p.lines().contains(&"鲁迅".to_string()), "{:?}", p.lines());
+    with(|st| st.saved.cookies.clear());
+    assert_eq!(page_at(FOUND_BOOK).unwrap().doings(), vec![("扫码登录".to_string(), Do::go("login"))]);
+}
+
+#[test]
+fn a_found_book_that_is_not_on_the_shelf_opens_in_the_reader() {
+    let _g = fresh();
+    net::test::set(server(Arc::new(StdMutex::new("SKEY1".to_string())), true));
+    log_in_directly();
+    page_at("shelf");
+    pump();
+    // 还没搜到的书，阅读页不认。
+    assert!(failed(&page_at(FOUND_READER).unwrap()).is_some());
+    page_at("found?q=xiaowangzi");
+    pump();
+    page_at(FOUND_BOOK);
+    pump();
+    went();
+    // 点「开始读」：调 weread.open，带书的编号。
+    let r = call_cap("weread.open", json!({ "book": FOUND }));
+    assert_eq!(r["isError"], false, "{r}");
+    assert_eq!(went(), vec![FOUND_READER.to_string()]);
+    // 书名、作者、封面记在这台设备上。书架没有变。
+    with(|st| {
+        assert_eq!(st.saved.others.iter().map(|b| (b.id.as_str(), b.title.as_str(), b.author.as_str())).collect::<Vec<_>>(), [(FOUND, "小王子（名家名人译）", "[法] 圣埃克苏佩里")]);
+        assert_eq!(st.saved.shelf.len(), 5);
+    });
+    assert!(host::data_read(&cover_key(FOUND)).is_some(), "介绍页上取到的封面存成了文件");
+    // 阅读页：先在等，再是长文字。
+    let p = page_at(FOUND_READER).unwrap();
+    assert_eq!(waiting(&p), Some("在取《小王子（名家名人译）》。第一次打开要联网，几秒钟。"));
+    pump();
+    let p = last_page();
+    assert_eq!((p.ref_.as_str(), p.title.as_str(), p.parent.as_deref(), p.bare), (FOUND_READER, "小王子（名家名人译）", Some("shelf"), true));
+    let (name, paras, ..) = long_text(&p).unwrap();
+    assert_eq!((name.as_str(), paras), ("124", GARDEN.map(String::from).to_vec()));
+    // 目录。
+    let p = page_at("toc?book=3300180150").unwrap();
+    assert_eq!((entries(&p).len(), p.parent.as_deref()), (12, Some(FOUND_READER)));
+    assert!(p.lines().contains(&"[法] 圣埃克苏佩里 · 12 篇".to_string()), "{:?}", p.lines());
+    // 读了一屏：家上「接着读」是这本书。书架的清单里没有它。
+    event(json!({ "kind": "position", "page": FOUND_READER, "name": "124", "para": 1, "ch": 0, "end_para": 2, "end_ch": 0 }));
+    with(|st| {
+        let f = card_now(st).fields;
+        assert_eq!((f["title"].as_str(), f["go"].as_str()), ("小王子（名家名人译）", "weread/reader?book=3300180150"));
+        assert!(matches!(card_now(st).body, CardBody::Image { .. }));
+    });
+    assert_eq!(entries(&page_at("shelf").unwrap()).len(), 5);
+    // 只问了这几个地方。没有往书架上加书的请求。
+    let known = ["/web/shelf/sync", "/web/search/global", "/web/book/chapterInfos", "/web/book/getProgress", "/web/reader/", "/web/book/chapter/e_", "/web/book/read", "https://cdn.example/cover/"];
+    for r in net::test::log() {
+        let u = url_of(&r).replace(BASE, "");
+        assert!(known.iter().any(|k| u.starts_with(k)), "没想到的请求 {u}");
+    }
+    // 重启、断网：存着的那一章还能读。介绍页只剩书名和作者，上一层是书架。
+    net::test::set(|_| bail!("断网了"));
+    restart();
+    assert!(long_text(&page_at(FOUND_READER).unwrap()).is_some());
+    let p = page_at("book?id=3300180150").unwrap();
+    assert!(p.lines().contains(&"小王子（名家名人译）".to_string()) && p.lines().contains(&"（图：《小王子（名家名人译）》的封面）".to_string()));
+    assert_eq!(p.parent.as_deref(), Some("shelf"));
+    // 按编号再打开：不用再搜。按书名只找书架上的。
+    assert_eq!(call_cap("weread.open", json!({ "book": FOUND }))["isError"], false);
+    assert_eq!(call_cap("weread.open", json!({ "book": "小王子" }))["isError"], true);
+    // 记的书多了，忘掉最旧的，它的位置和封面一起删。最近读的那本留着。
+    with(|st| {
+        st.saved.last = Some("old-1".into());
+        for i in 0..OTHERS_MAX {
+            let id = format!("new-{i}");
+            st.search.books = vec![Found { id: id.clone(), title: id.clone(), ..Default::default() }];
+            assert!(adopt(st, &id).is_some());
+        }
+        assert_eq!(st.saved.others.len(), OTHERS_MAX);
+        assert!(book_of(st, FOUND).is_none() && !st.saved.books.contains_key(FOUND));
+    });
+    assert!(host::data_read(&cover_key(FOUND)).is_none());
+    // 退出登录：记的书也删。
+    assert_eq!(call_cap("weread.logout", json!({}))["isError"], false);
+    with(|st| assert!(st.saved.others.is_empty() && st.search.books.is_empty()));
+}
+
+/// 阅读页交给系统的「下载」那两样：(那一行的字, 按钮的字和它调的能力)。
+fn keep_handed(p: &Page) -> (Option<String>, Option<(String, Option<Do>)>) {
+    let mut line = None;
+    let mut button = None;
+    for n in &p.handed[2..] {
+        match n {
+            Node::Progress { label, .. } => line = label.clone(),
+            Node::Button { label, then, .. } => button = Some((label.clone(), then.clone())),
+            _ => {}
+        }
+    }
+    (line, button)
+}
+
+/// 下载的定时器到了几次，每次把请求的结果都送进去。
+fn keep_ticks(n: usize) {
+    for _ in 0..n {
+        timer("keep");
+        pump();
+    }
+}
+
+fn kept_files() -> usize {
+    CHAPTERS.iter().filter(|(uid, _)| host::data_read(&chapter_key(BOOK, *uid)).is_some()).count()
+}
+
+fn reads() -> usize {
+    net::test::log().iter().filter(|r| url_of(r).ends_with("/web/book/read")).count()
+}
+
+#[test]
+fn download_keeps_every_chapter_and_the_book_reads_without_network() {
+    let _g = fresh();
+    net::test::set(good_server());
+    open_the_book();
+    // 没下载时，系统栏里有「下载整本书」。
+    let (line, button) = keep_handed(&page_at(READER).unwrap());
+    assert_eq!(line, None);
+    assert_eq!(button, Some(("下载整本书".to_string(), Some(Do::call("weread.download", json!({ "book": BOOK }))))));
+    assert_eq!(reads(), 1);
+    // 点了：开始下。读着的那一章已经有了。
+    let r = call_cap("weread.download", json!({ "book": BOOK }));
+    assert_eq!(r["isError"], false, "{r}");
+    assert_eq!(keep_handed(&page_at(READER).unwrap()).0.as_deref(), Some("在下载 1/12 篇"));
+    assert!(entries(&page_at("shelf").unwrap())[0].note.as_deref().unwrap().ends_with(" · 在下载"));
+    // 一章一章取，两章之间等定时器。
+    pump();
+    assert_eq!(kept_files(), 2);
+    keep_ticks(20);
+    assert_eq!(kept_files(), 12);
+    let (line, button) = keep_handed(&page_at(READER).unwrap());
+    assert_eq!(line.as_deref(), Some("下载了 12 篇，没网也能读"));
+    assert_eq!(button.unwrap().0, "删除下载");
+    assert!(entries(&page_at("shelf").unwrap())[0].note.as_deref().unwrap().ends_with(" · 已下载"));
+    // 下载不报进度，不换页。
+    assert_eq!(reads(), 1);
+    assert_eq!(long_text(&page_at(READER).unwrap()).unwrap().0, "124");
+    // 下完了不再取。
+    let before = net::test::log().len();
+    keep_ticks(3);
+    assert_eq!(net::test::log().len(), before);
+
+    // 断网、重启：哪一章都不用等。
+    net::test::set(|_| bail!("断网了"));
+    restart();
+    assert_eq!(call_cap("weread.chapter", json!({ "book": BOOK, "to": "129" }))["isError"], false);
+    let p = last_page();
+    assert!(p.state.is_normal());
+    assert_eq!(long_text(&p).unwrap().0, "129");
+    // 翻屏照常存位置。上报要的值取不到，不报，不出错。
+    event(json!({ "kind": "position", "page": READER, "name": "129", "para": 1, "ch": 0, "end_para": 1, "end_ch": 3 }));
+    assert_eq!(with(|st| st.saved.books[BOOK].para), 1);
+
+    // 网好了：读下载的章时取一次阅读页，把进度报上去。同一章只取一次。
+    net::test::set(good_server());
+    event(json!({ "kind": "position", "page": READER, "name": "129", "para": 1, "ch": 2, "end_para": 1, "end_ch": 5 }));
+    pump();
+    assert_eq!(reads(), 0, "这一章刚才断网时取过一次了");
+    restart();
+    event(json!({ "kind": "position", "page": READER, "name": "129", "para": 1, "ch": 2, "end_para": 1, "end_ch": 5 }));
+    pump();
+    assert_eq!(reads(), 1);
+    let pages_read: Vec<String> = net::test::log().iter().map(url_of).filter(|u| u.contains("/web/reader/")).collect();
+    assert_eq!(pages_read.len(), 1);
+
+    // 删除下载：书还在，系统栏里又是「下载整本书」。正文留着，和没下载的书一样多了才删。
+    let r = call_cap("weread.undownload", json!({ "book": "朝花夕拾" }));
+    assert_eq!(r["isError"], false, "{r}");
+    assert_eq!(keep_handed(&page_at(READER).unwrap()).1.unwrap().0, "下载整本书");
+    assert!(!entries(&page_at("shelf").unwrap())[0].note.as_deref().unwrap().contains("下载"));
+    assert_eq!(call_cap("weread.undownload", json!({ "book": BOOK }))["isError"], true);
+}
+
+#[test]
+fn download_waits_for_the_network_skips_chapters_it_cannot_get_and_lets_reading_go_first() {
+    let _g = fresh();
+    let inner = good_server();
+    let blocked = Arc::new(StdMutex::new(false));
+    let b2 = blocked.clone();
+    // 第 9 篇（琐记）读不了：像没买的章，分片回空的。
+    net::test::set(move |req: &Value| {
+        if *b2.lock().unwrap() {
+            bail!("断网了");
+        }
+        let url = url_of(req);
+        if url.ends_with("/web/book/chapter/e_0") && body_of(req)["c"].as_str() == Some(proto::e("126").as_str()) {
+            return Ok(Reply { status: 200, headers: vec![], body: b"{}".to_vec() });
+        }
+        inner(req)
+    });
+    open_the_book();
+    assert_eq!(call_cap("weread.download", json!({ "book": BOOK }))["isError"], false);
+    // 下载在取第 1 篇时，人去最后一篇：读的先取。
+    went();
+    assert_eq!(call_cap("weread.chapter", json!({ "book": BOOK, "to": "129" }))["isError"], false);
+    assert!(waiting(&last_page()).is_some());
+    pump();
+    let p = last_page();
+    assert_eq!(long_text(&p).unwrap().0, "129");
+    // 断网：停下，说为什么。
+    *blocked.lock().unwrap() = true;
+    keep_ticks(1);
+    assert_eq!(keep_handed(&page_at(READER).unwrap()).0.as_deref(), Some("没网，停在 2/12 篇"));
+    // 网好了，定时器到了接着下。读不了的那一章跳过。
+    *blocked.lock().unwrap() = false;
+    keep_ticks(20);
+    assert_eq!(keep_handed(&page_at(READER).unwrap()).0.as_deref(), Some("下载了 11 篇，1 篇取不到"));
+    assert_eq!(kept_files(), 11);
+    // 读不了的那一章，人去读时照常报出错。
+    assert_eq!(call_cap("weread.chapter", json!({ "book": BOOK, "to": "126" }))["isError"], false);
+    pump();
+    assert!(failed(&last_page()).unwrap().contains("读不了"));
+}
+
+#[test]
+fn download_stops_for_good_when_the_server_says_too_fast() {
+    let _g = fresh();
+    let inner = good_server();
+    let limited = Arc::new(StdMutex::new(false));
+    let l2 = limited.clone();
+    net::test::set(move |req: &Value| {
+        if *l2.lock().unwrap() {
+            return Ok(Reply { status: 499, headers: vec![], body: br#"{"errCode":-2014,"errMsg":"x"}"#.to_vec() });
+        }
+        inner(req)
+    });
+    open_the_book();
+    assert_eq!(call_cap("weread.download", json!({ "book": BOOK }))["isError"], false);
+    pump();
+    *limited.lock().unwrap() = true;
+    keep_ticks(1);
+    let p = page_at(READER).unwrap();
+    assert_eq!(keep_handed(&p).0.as_deref(), Some("微信读书说太勤，停在 2/12 篇"));
+    assert!(p.handed.contains(&Node::action("接着下载", "weread.download", json!({ "book": BOOK }))));
+    // 不自己再试：定时器到了也不问服务端。
+    let before = net::test::log().len();
+    keep_ticks(5);
+    assert_eq!(net::test::log().len(), before);
+    // 人点「接着下载」：五分钟过了，从停下的地方接着下。
+    *limited.lock().unwrap() = false;
+    with(|st| st.cool_until = 0);
+    assert_eq!(call_cap("weread.download", json!({ "book": BOOK }))["isError"], false);
+    pump();
+    keep_ticks(20);
+    assert_eq!(keep_handed(&page_at(READER).unwrap()).0.as_deref(), Some("下载了 12 篇，没网也能读"));
+}
+
+#[test]
+fn downloaded_chapters_are_not_dropped_with_the_old_ones() {
+    let _g = fresh();
+    net::test::set(good_server());
+    open_the_book();
+    assert_eq!(call_cap("weread.download", json!({ "book": BOOK }))["isError"], false);
+    pump();
+    keep_ticks(20);
+    // 别的书读了很多章：只删没下载的。
+    with(|st| {
+        for i in 0..(KEEP_CHAPTERS + 5) {
+            let key = chapter_key("100", i as i64);
+            host::data_write(&key, b"x").unwrap();
+            st.saved.cached.push(key);
+        }
+        evict(st);
+        assert_eq!(st.saved.cached.len(), KEEP_CHAPTERS + 12);
+    });
+    assert_eq!(kept_files(), 12);
+    // 退出登录：下载也删掉。
+    assert_eq!(call_cap("weread.logout", json!({}))["isError"], false);
+    assert_eq!(kept_files(), 0);
+    with(|st| assert!(st.saved.kept.is_empty()));
 }
 
 #[test]
@@ -745,6 +1267,11 @@ fn dump_pages_for_layout_check() {
     dump("reader", page_at(READER).unwrap());
     dump("shelf", page_at("shelf").unwrap());
     dump("toc", page_at("toc?book=43208843").unwrap());
+    dump("search", page_at("search").unwrap());
+    dump("found-waiting", page_at("found?q=xiaowangzi").unwrap());
+    pump();
+    dump("found", page_at("found?q=xiaowangzi").unwrap());
+    dump("book", page_at(FOUND_BOOK).unwrap());
     with(|st| {
         card("card-now", card_now(st));
         card("card-recent", card_recent(st));
@@ -792,6 +1319,9 @@ fn dump_fixtures_for_fake_server() {
             json!({ "book": { "chapterUid": 2, "chapterIdx": 1, "chapterOffset": 0, "progress": 1 } }),
         ),
     );
+    // 搜索：第一次 4 本，说后面还有；带 maxIdx 的第二次 2 本。假的服务端不给封面。
+    w("search.json", &j(search_json(false, false)));
+    w("search-more.json", &j(search_json(true, false)));
     w("reader.html", br#"<html><script>window.__INITIAL_STATE__={"reader":{"psvts":"abc123ps","pclts":"x","token":"tok9"}};(function(){})()</script></html>"#);
     let sentence = [
         "天色暗下来的时候，他把书合上，放在窗台上。",
