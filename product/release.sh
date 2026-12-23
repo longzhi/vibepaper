@@ -26,8 +26,8 @@ HEAD=$(git -C "$QINGOS" rev-parse HEAD)
 TAG=$(git -C "$QINGOS" ls-remote --tags origin "refs/tags/v$QV^{}") || { echo "连不上 qingos 的远端，查不了标签" >&2; exit 1; }
 TAG=${TAG%%[[:space:]]*}
 [ "$TAG" = "$QREV" ] || wrong "远端的标签 v$QV 指着 ${TAG:-（没有这个标签）}，product/qingos.toml 写的是 $QREV"
-[ -f "$KEY" ] || { echo "没有私钥 $KEY（qing ota keygen $KEY product/update-keys/vibepaper.pub）" >&2; exit 1; }
-for f in boot.img rootfs.cpio.gz qing.toml; do [ -f "$O/$f" ] || { echo "没有 $O/$f：先出镜像" >&2; exit 1; }; done
+[ -f "$KEY" ] || { echo "没有私钥 ${KEY}（qing ota keygen $KEY product/update-keys/vibepaper.pub）" >&2; exit 1; }
+for f in boot.img rootfs.cpio.gz qing.toml; do [ -f "$O/$f" ] || { echo "没有 $O/${f}：先出镜像" >&2; exit 1; }; done
 # 设备装的是这个目录里的 boot.img、rootfs.cpio.gz；qing.toml 给出发布的工具读版本。
 S=$(mktemp -d); trap 'rm -rf "$S"' EXIT
 cp "$O/boot.img" "$S/boot.img"
@@ -41,4 +41,4 @@ GOT=$(python3 -c 'import tomllib,sys; print(tomllib.load(open(sys.argv[1],"rb"))
 mkdir -p "$REL"
 PREV="$REL/kindlepw1/$CH.json"
 ( cd "$QINGOS" && cargo run -q -p qdevice -- ota release "$S" "$REL" --channel "$CH" --key "$KEY" $([ -f "$PREV" ] && echo --prev "$PREV") )
-echo "发布写在 $REL（通道 $CH）。设备的 [update] url 是 https://updates.korekore.ai/vibepaper：这份发布要传到那里设备才取得到（docs/ota.md，还没做）"
+echo "发布写在 ${REL}（通道 ${CH}）。设备的 [update] url 是 https://updates.korekore.ai/vibepaper：这份发布要传到那里设备才取得到（docs/ota.md，还没做）"
