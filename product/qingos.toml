@@ -1,0 +1,4 @@
+# 发布用的 QingOS 版本（qingos 的 ADR 0089）。product/release.sh 核对，平时出镜像不查。
+# 两样一起改：rev 是标签 v<version> 指着的提交，写全。
+version = "0.2.1"
+rev = "f3f78f82689152fa9ad8dc411ae321197f515679"

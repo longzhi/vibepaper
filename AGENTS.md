@@ -18,6 +18,11 @@ VibePaper 是一台电子纸设备，系统是 QingOS。第一台硬件是 Kindl
 - **备份、波形文件、序列号、板号、MAC 地址不进仓库，不进日志**。它们在 `~/kindle-pw1/`。
 - **来源不明的文件由 dragon 下载**。会话可以核对大小和校验和。
 - 内核只用主线。新功能先在 QEMU 里验。
+- **发布只用 QingOS 的标签 `vX.Y.Z`，不用 main**（qingos 的 ADR 0089）。平时开发不限。
+  1. 在 qingos 的 `docs/RELEASES.md` 里选一版，把 `version` 和 `rev` 一起写进 `product/qingos.toml`。
+  2. `rev` 用 `git -C ../qingos rev-parse 'vX.Y.Z^{commit}'` 取，`^{commit}` 不能省。
+  3. 用停在这个标签上的 qingos 目录出镜像（`QINGOS=<目录>`），在 QEMU 里验过再发。
+  `product/release.sh` 会核对，不对就停。不要绕过它。它查不了 `boot.img`：那份也要用同一个目录出。
 
 ## 现在到哪了（2026-11-28 晚）
 
