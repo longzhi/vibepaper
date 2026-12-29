@@ -96,7 +96,7 @@ if out.exists():
 out.mkdir(parents=True)
 version = conf["update"]["version"]
 # 网页的仓库照 from 去取这些文件。
-manifest = {"version": version, "from": f"https://github.com/longzhi/vibepaper/releases/download/v{version}/", "qingos": "v" + pin["version"], "build": build, "files": []}
+manifest = {"version": version, "from": f"https://updates.korekore.ai/vibepaper/install/{version}/", "qingos": "v" + pin["version"], "build": build, "files": []}
 for to, data, extra in items:
     sha = hashlib.sha256(data).hexdigest()
     sent = gzip.compress(data, 9, mtime=0) if extra.get("gzip") else data

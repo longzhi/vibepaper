@@ -23,8 +23,8 @@ VP_PUBLIC=1 product/pack-kindle.sh
 product/site-images.sh
 # 4. 在本机的网页上走一遍：http://localhost:8000/flash/
 (cd ../vibepaper-site && node build.mjs --from ../vibepaper/out/site && python3 -m http.server -d dist 8000)
-# 5. 建 Release，再让网页用它
-gh release create v<版本> out/site/* --title "VibePaper <版本>"
+# 5. 传到 R2 的桶 korekore-updates，放在 vibepaper/install/<版本>/，再让网页用它
+#    同一个版本不传第二次。别的产品也在这个桶里，只动 vibepaper/
 cp out/site/manifest.json ../vibepaper-site/release.json    # 提交，推到那边的 main
 ```
 
