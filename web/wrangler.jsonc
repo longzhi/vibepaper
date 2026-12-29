@@ -1,6 +1,0 @@
-{
-  // 纯静态的网页，没有服务端代码。部署：npx wrangler@4 deploy（做法在 README.md）
-  "name": "vibepaper",
-  "compatibility_date": "2026-12-01",
-  "assets": { "directory": "./public" }
-}

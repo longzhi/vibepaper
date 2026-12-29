@@ -49,7 +49,6 @@ app 用 Rust 写，编成 WebAssembly。写 app 用的 SDK 是公开的：[secon
 
 - `apps/weread/`、`apps/reader/`：两个 app。`crates/pagetext/`：共用的取段和分页。
 - `kernel/`：内核补丁、设备树、引导。`machine/`：机型。`product/`：产品配置、出镜像和在电脑上跑的脚本。
-- `web/`：在浏览器里安装的网页。还没在真机上走过，没有发布。
 - `docs/`：文档。文档现在是中文的。
 
 开发的现状在 [AGENTS.md](AGENTS.md)。

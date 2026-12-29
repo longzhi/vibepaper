@@ -2,7 +2,7 @@
 # 出 VibePaper 的镜像：调 qingos 的工具（ADR 0047）。qingos 放在平级的目录，QINGOS= 能换。
 #   product/build.sh                 # 机型 qemu：32 位 ARM，给 QEMU 的 virt
 #   VP_MACHINE=kindlepw1 product/build.sh   # 机型 kindlepw1：真设备的配置，产物在 out/kindlepw1/
-#   VP_PUBLIC=1 VP_MACHINE=kindlepw1 product/build.sh   # 给别人用的：控制台默认关、口令随机，不带开发时的名字和地点（web/README.md）
+#   VP_PUBLIC=1 VP_MACHINE=kindlepw1 product/build.sh   # 给别人用的：控制台默认关、口令随机，不带开发时的名字和地点（docs/site.md）
 # macOS 自带的 bash 太旧，qingos 的脚本要新的：brew install bash，PATH 里把 /opt/homebrew/bin 放前面。
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)

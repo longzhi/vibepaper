@@ -34,7 +34,7 @@ EPDC_FW=<这台的 .wrf> WIFI_FW=<固件目录> BUSYBOX=<静态的 armhf busybox
 - 波形文件每台设备不一样。它在出厂系统的 `/var/local/eink/panel/*.wrf`。见 [docs/waveform.md](../docs/waveform.md)。
 - Wi‑Fi 的固件在出厂系统里。怎么取、怎么改名见 [docs/wifi.md](../docs/wifi.md)。
 - 这两样编在 `boot.img` 里面，所以这样出的只能给这一台用。
-- `GENERIC=1` 出通用的一份：不要这两样，由设备上的 `kexec/getfw.sh` 取，经 initrd 交进来。QEMU 里验过固件交得进来，没在真机上验。网页安装用它（[web/README.md](../web/README.md)）。
+- `GENERIC=1` 出通用的一份：不要这两样，由设备上的 `kexec/getfw.sh` 取，经 initrd 交进来。QEMU 里验过固件交得进来，没在真机上验。网页安装用它（[docs/site.md](../docs/site.md)）。
 
 ## 许可证
 

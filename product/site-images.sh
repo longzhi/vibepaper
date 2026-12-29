@@ -1,16 +1,15 @@
 #!/usr/bin/env bash
-# 把安装文件打进网页：读 out/kindlepw1，写 web/public/images（不进仓库）。做法在 web/README.md。
+# 打包网页安装用的文件：读 out/kindlepw1，写 out/site（不进仓库）。做法在 docs/site.md。
 # 这些文件给所有人用，所以先查：boot.img 是通用的，根文件系统不是开发用的。不对就停。
-#   web/build.sh [放安装文件的目录]
+#   product/site-images.sh [放安装文件的目录] [产物的目录]
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
 IN=$(cd "${1:-$HERE/../out/kindlepw1}" && pwd)
-exec python3 -I - "$IN" "$HERE" <<'PY'
+exec python3 -I - "$IN" "$HERE/.." "${2:-$HERE/../out/site}" <<'PY'
 import gzip, hashlib, json, pathlib, re, shutil, sys, tomllib
 
-src, web = map(pathlib.Path, sys.argv[1:])
-kexec = web.parent / "kernel/kexec"
-out = web / "public/images"
+src, repo, out = map(pathlib.Path, sys.argv[1:])
+kexec = repo / "kernel/kexec"
 PART = 20 * 1024 * 1024  # Cloudflare 一个静态文件最大 25 MiB
 
 
@@ -80,9 +79,13 @@ items = [
     ("usbnet/bin/emergency.sh", read(kexec / "auto.sh"), {}),
 ]
 if out.exists():
+    if any(out.iterdir()) and not (out / "manifest.json").exists():
+        stop(f"{out} 里有别的东西")
     shutil.rmtree(out)
 out.mkdir(parents=True)
-manifest = {"version": conf["update"]["version"], "build": conf["update"].get("build", ""), "files": []}
+version = conf["update"]["version"]
+# 网页的仓库照 from 去取这些文件。
+manifest = {"version": version, "from": f"https://github.com/longzhi/vibepaper/releases/download/v{version}/", "build": conf["update"].get("build", ""), "files": []}
 for to, data, extra in items:
     sha = hashlib.sha256(data).hexdigest()
     sent = gzip.compress(data, 9, mtime=0) if extra.get("gzip") else data

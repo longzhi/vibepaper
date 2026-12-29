@@ -11,7 +11,7 @@
 #   WIFI_FW=<目录>      AR6003 的固件目录，里面是 ath6k/AR6003/hw2.1.1/。从出厂系统取，不进仓库。
 #   BUSYBOX=<文件>      静态的 armhf busybox
 #   GENERIC=1           出通用的：不要 EPDC_FW、WIFI_FW。这两样由设备上的 kexec/getfw.sh 取，经 initrd 交进来。
-#                       设备树写上 initrd 的地方，去掉 qing.dev=1。网页刷机用这一份（web/README.md）。
+#                       设备树写上 initrd 的地方，去掉 qing.dev=1。网页刷机用这一份（docs/site.md）。
 #   BOOTARGS_EXTRA=     接在内核命令行后面，比如 "qing.dev=1 qing.usbhost=<地址>"
 set -euo pipefail
 LINUX_TAG=v7.3   # 补丁是对着这个版本做的
