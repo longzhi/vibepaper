@@ -28,6 +28,8 @@ product/kindle-boot.sh --files   # 先重传 out/kindlepw1 里的内核和根文
 - 钩子的记录在 `vp/auto.log`。没跳时设备可能停在 U 盘模式，在电脑上能直接读它。
 - 还没有：QingOS 里「回 Kindle 系统」的入口；上电直接进 QingOS（要写 eMMC 的内核分区，没做）。
 
+从网页装的设备（docs/site.md）多三样：`vp/getfw.sh` 取这台的波形文件和 Wi‑Fi 固件，写成 `vp/fw.cpio`；有 `vp/USB_STAYS` 时，插着充电的 USB 线开机就留在出厂系统。没在真机上验。
+
 ## 文件
 
 都在 Kindle 用户盘的 `vp/` 目录（出厂系统里是 `/mnt/us/vp/`）：
