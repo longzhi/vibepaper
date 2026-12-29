@@ -1,10 +1,16 @@
 #!/usr/bin/env bash
 # 打包网页安装用的文件：读 out/kindlepw1，写 out/site（不进仓库）。做法在 docs/site.md。
-# 这些文件给所有人用，所以先查：boot.img 是通用的，根文件系统不是开发用的。不对就停。
+# 这些文件给所有人用，所以先查：boot.img 是通用的，根文件系统不是开发用的，QingOS 是 product/qingos.toml 固定的那个标签。不对就停。
 #   product/site-images.sh [放安装文件的目录] [产物的目录]
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
 IN=$(cd "${1:-$HERE/../out/kindlepw1}" && pwd)
+# 远端的标签要指着 qingos.toml 写的提交（和 release.sh 查的一样）。带说明的标签：^{} 那一行才是它指着的提交。
+read -r QV QREV < <(python3 -c 'import tomllib,sys; c=tomllib.load(open(sys.argv[1],"rb")); print(c["version"], c["rev"])' "$HERE/qingos.toml") \
+  || { echo "product/qingos.toml 要写 version 和 rev" >&2; exit 1; }
+TAG=$(git ls-remote --tags https://github.com/second-state/qingos "refs/tags/v$QV^{}") || { echo "连不上 qingos 的远端，查不了标签" >&2; exit 1; }
+TAG=${TAG%%[[:space:]]*}
+[ "$TAG" = "$QREV" ] || { echo "不出：远端的标签 v$QV 指着 ${TAG:-（没有这个标签）}，product/qingos.toml 写的是 $QREV" >&2; exit 1; }
 exec python3 -I - "$IN" "$HERE/.." "${2:-$HERE/../out/site}" <<'PY'
 import gzip, hashlib, json, pathlib, re, shutil, sys, tomllib
 
@@ -58,8 +64,13 @@ conf = tomllib.loads(files["etc/qing.toml"].decode())
 con = conf.get("console", {})
 if con.get("code") or con.get("default_on", True):
     stop("控制台的口令是固定的，或者开机就开着：用 VP_PUBLIC=1 product/pack-kindle.sh 出")
-if "-dirty" in conf["update"].get("build", ""):
+build = conf["update"].get("build", "")
+if "-dirty" in build:
     stop("根文件系统是从没提交的代码出的")
+pin = tomllib.loads((repo / "product/qingos.toml").read_text())
+got = re.match(r"qingos ([0-9a-f]{7,40}) ", build)
+if not got or not pin["rev"].startswith(got[1]):
+    stop(f"根文件系统的构建记录是「{build}」，要 QingOS v{pin['version']}（{pin['rev'][:12]}）")
 
 state = read(src / "state-empty.img")
 if state[1080:1082] != b"\x53\xef":
@@ -85,7 +96,7 @@ if out.exists():
 out.mkdir(parents=True)
 version = conf["update"]["version"]
 # 网页的仓库照 from 去取这些文件。
-manifest = {"version": version, "from": f"https://github.com/longzhi/vibepaper/releases/download/v{version}/", "build": conf["update"].get("build", ""), "files": []}
+manifest = {"version": version, "from": f"https://github.com/longzhi/vibepaper/releases/download/v{version}/", "qingos": "v" + pin["version"], "build": build, "files": []}
 for to, data, extra in items:
     sha = hashlib.sha256(data).hexdigest()
     sent = gzip.compress(data, 9, mtime=0) if extra.get("gzip") else data

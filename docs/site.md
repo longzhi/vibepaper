@@ -19,7 +19,7 @@ GENERIC=1 BUSYBOX=<静态的 armhf busybox> kernel/build.sh <目录>
 cp <目录>/boot.img out/kindlepw1/boot-generic.img
 # 2. 给别人用的根文件系统：控制台默认关、口令随机、没有 telnet。qingos 停在 product/qingos.toml 的那一版
 VP_PUBLIC=1 product/pack-kindle.sh
-# 3. 打包到 out/site。不是通用的、开发用的，它不出
+# 3. 打包到 out/site。不是通用的、开发用的、QingOS 不是 product/qingos.toml 那个标签的，它不出
 product/site-images.sh
 # 4. 在本机的网页上走一遍：http://localhost:8000/flash/
 (cd ../vibepaper-site && node build.mjs --from ../vibepaper/out/site && python3 -m http.server -d dist 8000)
