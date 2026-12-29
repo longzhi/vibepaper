@@ -14,8 +14,13 @@ note() { echo "$*" >> $T; }
 keep() { [ -d "$D" ] && { tail -n 60 "$D/auto.log" 2>/dev/null; cat $T; } > "$D/auto.log.new" 2>/dev/null && mv "$D/auto.log.new" "$D/auto.log" 2>/dev/null; sync; }
 : > $T
 note "== $(date) 开机 $(cut -d' ' -f1 /proc/uptime) 秒，用户盘：$(grep -c ' /mnt/us ' /proc/mounts) 处挂着，$(touch "$D/.w" 2>/dev/null && rm -f "$D/.w" && echo 可写 || echo 不可写)"
+# 从网页装的设备有文件 USB_STAYS：插着充电的 USB 线开机，就留在出厂系统。那份系统没有 telnet，人靠这个回去。
+# 开发用的设备常插着线，所以没有这个文件时不看。读不到在不在充电，算没插。
+plugged() { [ -e "$D/USB_STAYS" ] && [ "$(lipc-get-prop com.lab126.powerd isCharging 2>/dev/null)" = 1 ]; }
 # 旧的 boot.sh 不认 QING_AUTO，次数用完会重置再起，设备会一直重启。不认就不跳。
-if grep -q QING_AUTO "$D/boot.sh" 2>/dev/null; then
+if plugged; then
+  note "插着 USB 线，留在出厂系统"
+elif grep -q QING_AUTO "$D/boot.sh" 2>/dev/null; then
   note "跑 boot.sh"
   keep
   QING_AUTO=1 sh "$D/boot.sh" "$D" >> $T 2>&1

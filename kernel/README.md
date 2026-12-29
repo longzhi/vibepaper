@@ -17,6 +17,7 @@
 | `stage1/init` | 第一段引导：挂用户盘，把根文件系统解到内存 |
 | `kexec/boot.sh` | 选槽的脚本，在出厂系统里跑 |
 | `kexec/auto.sh` | 开机钩子：出厂系统开机后自己跑选槽的脚本 |
+| `kexec/getfw.sh` | 在出厂系统里取这台的波形文件和 Wi‑Fi 固件，打成 `vp/fw.cpio`。只给通用的 `boot.img` 用 |
 | `kexec/kload.c` | 把 `boot.img` 交给 kexec 模块的小程序 |
 | `build.sh` | 出 `boot.img` |
 
@@ -32,7 +33,8 @@ EPDC_FW=<这台的 .wrf> WIFI_FW=<固件目录> BUSYBOX=<静态的 armhf busybox
 
 - 波形文件每台设备不一样。它在出厂系统的 `/var/local/eink/panel/*.wrf`。见 [docs/waveform.md](../docs/waveform.md)。
 - Wi‑Fi 的固件在出厂系统里。怎么取、怎么改名见 [docs/wifi.md](../docs/wifi.md)。
-- 这两样现在编在 `boot.img` 里面。所以每台设备要出自己的 `boot.img`，一份编好的不能给所有人用。
+- 这两样编在 `boot.img` 里面，所以这样出的只能给这一台用。
+- `GENERIC=1` 出通用的一份：不要这两样，由设备上的 `kexec/getfw.sh` 取，经 initrd 交进来。QEMU 里验过固件交得进来，没在真机上验。网页安装用它（[web/README.md](../web/README.md)）。
 
 ## 许可证
 
@@ -59,6 +61,6 @@ Build in a Linux container:
 EPDC_FW=<your .wrf file> WIFI_FW=<firmware dir> BUSYBOX=<static armhf busybox> kernel/build.sh <out dir>
 ```
 
-The waveform file and the Wi‑Fi firmware come from your own device. They are built into `boot.img` for now, so each device needs its own `boot.img`.
+The waveform file and the Wi‑Fi firmware come from your own device. They are built into `boot.img`, so that image fits one device only. With `GENERIC=1` the image holds neither: `kexec/getfw.sh` collects both files on the device and passes them as an initrd. The web installer uses that image. It is not verified on a device yet.
 
 License: `patches/`, the device tree and `kernel.config` are changes to the Linux kernel and are GPL-2.0. The other files here are MIT, like the rest of the repository.

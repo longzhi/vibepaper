@@ -1,0 +1,99 @@
+#!/usr/bin/env bash
+# 把安装文件打进网页：读 out/kindlepw1，写 web/public/images（不进仓库）。做法在 web/README.md。
+# 这些文件给所有人用，所以先查：boot.img 是通用的，根文件系统不是开发用的。不对就停。
+#   web/build.sh [放安装文件的目录]
+set -euo pipefail
+HERE=$(cd "$(dirname "$0")" && pwd)
+IN=$(cd "${1:-$HERE/../out/kindlepw1}" && pwd)
+exec python3 -I - "$IN" "$HERE" <<'PY'
+import gzip, hashlib, json, pathlib, re, shutil, sys, tomllib
+
+src, web = map(pathlib.Path, sys.argv[1:])
+kexec = web.parent / "kernel/kexec"
+out = web / "public/images"
+PART = 20 * 1024 * 1024  # Cloudflare 一个静态文件最大 25 MiB
+
+
+def stop(why):
+    sys.exit("不出：" + why)
+
+
+def read(path):
+    if not path.is_file():
+        stop(f"没有 {path}")
+    return path.read_bytes()
+
+
+def cpio(data):
+    """newc 的 cpio：{名字: 内容}"""
+    at, files = 0, {}
+    while True:
+        if data[at:at + 6] != b"070701":
+            stop("rootfs.cpio.gz 不是 newc 的 cpio")
+        f = [int(data[at + 6 + i * 8:at + 14 + i * 8], 16) for i in range(13)]
+        name = data[at + 110:at + 110 + f[11] - 1].decode()
+        at = (at + 110 + f[11] + 3) & ~3
+        if name == "TRAILER!!!":
+            return files
+        files[name.removeprefix("./")] = data[at:at + f[6]]
+        at = (at + f[6] + 3) & ~3
+
+
+boot = read(src / "boot-generic.img")
+dtb = boot[boot.rfind(b"\xd0\x0d\xfe\xed"):]
+if b"linux,initrd-start" not in dtb:
+    stop("boot-generic.img 不是通用的：要用 GENERIC=1 kernel/build.sh 出")
+for word in (b"qing.dev=1", b"qing.exec", b"qing.proxy", b"qing.usbhost"):
+    if word in dtb:
+        stop(f"boot-generic.img 的内核命令行里有 {word.decode()}")
+
+rootfs = read(src / "rootfs.cpio.gz")
+files = cpio(gzip.decompress(rootfs))
+if any(n == "debug" or n.startswith("debug/") for n in files):
+    stop("根文件系统是调试用的那份")
+if files.get("etc/qing/model.key"):
+    stop("根文件系统里有模型 key")
+if "etc/qing.toml" not in files:
+    stop("根文件系统里没有 etc/qing.toml")
+conf = tomllib.loads(files["etc/qing.toml"].decode())
+con = conf.get("console", {})
+if con.get("code") or con.get("default_on", True):
+    stop("控制台的口令是固定的，或者开机就开着：用 VP_PUBLIC=1 product/pack-kindle.sh 出")
+if "-dirty" in conf["update"].get("build", ""):
+    stop("根文件系统是从没提交的代码出的")
+
+state = read(src / "state-empty.img")
+if state[1080:1082] != b"\x53\xef":
+    stop("state-empty.img 不是 ext4")
+env = b'BOOT_ORDER="a b"\nBOOT_a_LEFT="3"\nBOOT_b_LEFT="3"\n'
+# 顺序就是写盘的顺序。钩子放最后：前面的都齐了，Kindle 开机才会跳。
+items = [
+    ("vp/kexec-mod.ko", read(src / "kexec-mod.ko"), {}),
+    ("vp/kload", read(src / "kload"), {}),
+    ("vp/getfw.sh", read(kexec / "getfw.sh"), {}),
+    ("vp/a/boot.img", boot, {}),
+    ("vp/a/rootfs.cpio.gz", rootfs, {}),
+    ("vp/state.img", state, {"gzip": True, "keep": True}),  # 已经有就不盖：登录和设置在里面
+    ("vp/boot.sh", read(kexec / "boot.sh"), {}),
+    ("vp/boot.env", env, {}),
+    ("vp/USB_STAYS", b"see kernel/kexec/auto.sh\n", {}),
+    ("usbnet/bin/emergency.sh", read(kexec / "auto.sh"), {}),
+]
+if out.exists():
+    shutil.rmtree(out)
+out.mkdir(parents=True)
+manifest = {"version": conf["update"]["version"], "build": conf["update"].get("build", ""), "files": []}
+for to, data, extra in items:
+    sha = hashlib.sha256(data).hexdigest()
+    sent = gzip.compress(data, 9, mtime=0) if extra.get("gzip") else data
+    parts = []
+    for i in range(0, len(sent), PART):
+        # 名字带内容的散列：换了版本，浏览器不会拿到旧的。
+        chunk = sent[i:i + PART]
+        name = re.sub(r"[^a-z0-9]+", "-", to.lower()) + "." + hashlib.sha256(chunk).hexdigest()[:12]
+        (out / name).write_bytes(chunk)
+        parts.append(name)
+    manifest["files"].append({"to": to, "size": len(data), "download": len(sent), "sha256": sha, "parts": parts, **extra})
+(out / "manifest.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=1))
+print(f"   {manifest['version']}：{len(items)} 个文件，{sum(f['download'] for f in manifest['files']) / 1e6:.1f} MB，在 {out}")
+PY

@@ -64,4 +64,5 @@ VibePaper 是一台电子纸设备，系统是 QingOS。第一台硬件是 Kindl
 - docs/ota.md：在线升级怎么发、设备怎么装、现在的限制。
 - docs/weread.md：微信读书 app 怎么做的、怎么验。docs/weread-research.md 是接口的调研。
 - docs/reader.md：读书 app（读自己传进来的 EPUB、TXT）怎么做的、书怎么传、现在的限制。
+- web/：在浏览器里安装的网页（12-29 做的，部署到 Cloudflare）。做法、怎么出一版、发布以前要在真机上验的五件事都在 web/README.md。没在真机上走过，没发布。
 - apps/weread/：微信读书 app。apps/reader/：读书 app。crates/pagetext/：两个 app 共用的取段（分屏归系统的长文字控件）。machine/：机型。product/：产品配置、出镜像和在 Mac 上跑的脚本。

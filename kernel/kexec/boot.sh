@@ -26,6 +26,12 @@ if [ -n "$QING_AUTO" ] && [ -e "$D/STAY" ]; then
   exit 2
 fi
 
+# 通用的 boot.img 不带波形文件和 Wi‑Fi 固件（kexec/getfw.sh）。从网页装的设备有 getfw.sh：先备好 vp/fw.cpio。
+# 备不好就不选槽、不扣次数、不跳。没有 getfw.sh 的设备照旧：两样编在它自己的 boot.img 里。
+if [ -f "$D/getfw.sh" ] && [ -z "$QING_DRY" ]; then
+  sh "$D/getfw.sh" "$D" || exit 2
+fi
+
 has() { [ -f "$D/$1/boot.img" ] && [ -f "$D/$1/rootfs.cpio.gz" ]; }
 slot=
 for s in $BOOT_ORDER; do
@@ -65,6 +71,7 @@ echo "qing: 起槽 $slot（BOOT_ORDER=$BOOT_ORDER a 剩 $A b 剩 $B）"
 # 用户盘上的文件不能直接执行，拷到内存里跑。
 cp "$D/kload" /tmp/kload && chmod +x /tmp/kload || exit 1
 lsmod | grep -q kexec_mod || insmod "$D/kexec-mod.ko" symbol_lookup=0x$(grep ' kallsyms_lookup_name$' /proc/kallsyms | cut -d' ' -f1) || exit 1
-/tmp/kload "$D/$slot/boot.img" -s "$slot" || exit 1
+FW=; [ -f "$D/fw.cpio" ] && FW=$D/fw.cpio
+/tmp/kload "$D/$slot/boot.img" $FW -s "$slot" || exit 1
 sync
 exec /tmp/kload -e

@@ -1,0 +1,49 @@
+/* 样子照设备上的界面（machine/kindlepw1/qing.toml 的 [screen.theme]）：纸色、黑字、直角、不用彩色。 */
+:root { color-scheme: light; --paper: #f4f4f1; --ink: #000; --ink2: #222; --ink3: #555; --line: #8a8a84; --lo: #dcdcd6; --hi: #fff; }
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--paper); color: var(--ink); font: 17px/1.65 -apple-system, "PingFang SC", "Noto Sans SC", "Microsoft YaHei", "Segoe UI", sans-serif; }
+header, main { max-width: 760px; margin: 0 auto; padding: 0 24px; }
+header { display: flex; justify-content: space-between; align-items: center; padding-top: 20px; }
+main { padding-bottom: 96px; }
+a { color: inherit; text-underline-offset: 3px; }
+.brand { font-weight: 600; text-decoration: none; }
+h1, h2 { font-family: "Songti SC", "Noto Serif SC", "Source Han Serif SC", Georgia, serif; line-height: 1.3; text-wrap: balance; }
+h1 { font-size: clamp(30px, 6vw, 44px); margin: 56px 0 16px; }
+h2 { font-size: 22px; margin: 0; }
+p { margin: 0 0 14px; }
+.lead { font-size: 19px; color: var(--ink2); max-width: 34em; }
+ul, ol.do { margin: 0 0 16px; padding-left: 1.4em; }
+li { margin: 4px 0; }
+.muted { color: var(--ink3); font-size: 15px; }
+#steps { list-style: none; margin: 40px 0 0; padding: 0; border-bottom: 1px solid var(--ink); }
+#steps > li { display: grid; grid-template-columns: 52px minmax(0, 1fr); margin: 0; padding: 18px 0; border-top: 1px solid var(--line); }
+#steps > li.now { border-top: 3px solid var(--ink); padding: 26px 0 30px; }
+#steps > li.later h2 { color: var(--ink3); font-weight: 400; }
+.num { font: 22px/1.3 Georgia, serif; font-variant-numeric: tabular-nums; }
+.later .num { color: var(--ink3); }
+.sum { color: var(--ink3); font-size: 15px; margin: 2px 0 0; overflow-wrap: anywhere; }
+.body { margin-top: 16px; }
+button, .file { font: inherit; cursor: pointer; border: 1px solid var(--ink); border-radius: 0; background: var(--paper); color: var(--ink); padding: 9px 20px; min-height: 44px; }
+button.main { background: var(--ink); color: var(--hi); }
+button:disabled { color: var(--ink3); background: var(--lo); border-color: var(--line); cursor: default; }
+button.plain { border: 0; background: none; padding: 9px 0; text-decoration: underline; text-underline-offset: 3px; }
+button:focus-visible, a:focus-visible, input:focus-visible, .file:focus-within { outline: 3px solid var(--ink); outline-offset: 3px; }
+.row { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; margin: 16px 0; }
+input[type=text] { font: inherit; padding: 9px 12px; min-height: 44px; width: 11em; border: 1px solid var(--ink); border-radius: 0; background: var(--hi); }
+label.check { display: flex; gap: 12px; align-items: flex-start; margin: 10px 0; }
+label.check input { width: 20px; height: 20px; margin: 4px 0 0; accent-color: #000; flex: none; }
+.need { border: 1px solid var(--line); padding: 14px 16px; margin: 0 0 12px; }
+.need.over { border: 3px solid var(--ink); padding: 12px 14px; }
+.need b { overflow-wrap: anywhere; }
+.file { display: inline-flex; align-items: center; }
+.file input { position: absolute; opacity: 0; width: 1px; height: 1px; }
+.note { border-left: 3px solid var(--ink); padding: 4px 0 4px 16px; margin: 16px 0; }
+.err { border: 3px solid var(--ink); background: var(--hi); padding: 14px 16px; margin: 16px 0; overflow-wrap: anywhere; }
+progress { display: block; width: 100%; height: 14px; appearance: none; border: 1px solid var(--ink); background: var(--hi); margin: 16px 0 6px; }
+progress::-webkit-progress-bar { background: var(--hi); }
+progress::-webkit-progress-value { background: var(--ink); }
+code, kbd { font: 0.92em ui-monospace, Menlo, Consolas, monospace; background: var(--lo); padding: 1px 5px; overflow-wrap: anywhere; }
+pre { overflow: auto; background: var(--hi); border: 1px solid var(--line); padding: 12px; font: 13px/1.5 ui-monospace, Menlo, Consolas, monospace; }
+details { margin: 14px 0; } summary { cursor: pointer; }
+#after { margin-top: 40px; }
+#after h2 { margin-bottom: 12px; }

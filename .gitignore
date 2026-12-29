@@ -7,3 +7,6 @@ out/
 .DS_Store
 apps/*/bin/
 product/.shots.toml
+web/public/images/
+web/.wrangler/
+node_modules/
